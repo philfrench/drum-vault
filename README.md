@@ -21,4 +21,4 @@ cmake --build build --config Release
 ```
 
 Add `-DDV_TESTS=ON` and build `DrumVaultTests` to run the checks. Builds and releases run on GitHub Actions
-(`.github/workflows/build.yml`); pushing a tag like `v0.1` publishes a release.
+(`.github/workflows/build.yml`); every successful build on `main` publishes a release (add `[no release]` to the commit message to skip).
