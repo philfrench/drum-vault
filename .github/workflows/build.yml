@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DDV_TESTS=ON
+
+      - name: Build plugin
+        run: cmake --build build --config Release --target DrumVault_AU DrumVault_Standalone -j 4
+
+      - name: Run checks
+        run: |
+          cmake --build build --config Release --target DrumVaultTests -j 4
+          ./build/DrumVaultTests_artefacts/Release/DrumVaultTests
+
+      - name: Sign for local use
+        run: |
+          ART=build/DrumVault_artefacts/Release
+          codesign --force --deep --sign - "$ART/AU/Drum Vault.component"
+          codesign --force --deep --sign - "$ART/Standalone/Drum Vault.app"
+
+      - name: Validate with auval (what Logic runs)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/DrumVault_artefacts/Release/AU/Drum Vault.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          auval -strict -v aumu Drvt Phfr
+
+      - name: Package
+        run: |
+          ART=build/DrumVault_artefacts/Release
+          mkdir -p "dist/Drum Vault"
+          cp -R "$ART/AU/Drum Vault.component" "dist/Drum Vault/"
+          cp -R "$ART/Standalone/Drum Vault.app" "dist/Drum Vault/"
+          cp "installer/Install Drum Vault.command" "dist/Drum Vault/"
+          cp "installer/Read me first.txt" "dist/Drum Vault/"
+          chmod +x "dist/Drum Vault/Install Drum Vault.command"
+          cd dist && ditto -c -k --keepParent "Drum Vault" "Drum-Vault-mac.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Drum-Vault-mac
+          path: dist/Drum-Vault-mac.zip
+          retention-days: 3
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Drum-Vault-mac.zip
+          body: |
+            Download **Drum-Vault-mac.zip** below, unzip it, and double-click **Install Drum Vault.command**.
+            See "Read me first.txt" inside the zip if your Mac blocks it.

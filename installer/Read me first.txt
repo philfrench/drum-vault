@@ -1,0 +1,26 @@
+Drum Vault - installing on your Mac
+===================================
+
+1. Double-click "Install Drum Vault.command".
+
+   If your Mac says it can't be opened because it's from an unidentified developer:
+   open System Settings > Privacy & Security, scroll down, and click "Open Anyway"
+   next to the Drum Vault message. Then double-click the installer again.
+
+2. Open Logic, make a Software Instrument track, and choose
+   AU Instruments > Phil French > Drum Vault.
+
+   If Logic doesn't list it: Logic Pro > Settings > Plug-in Manager, find
+   Drum Vault and click "Reset & Rescan Selection".
+
+First time using it
+-------------------
+- Press Load on Kit A, choose "Scan for plugins...", then "Options > Scan for new
+  or updated AudioUnit plug-ins". This finds Superior Drummer 3, Kontakt and the rest.
+  You only need to do this once (and again when you install new plugins).
+- Press Load again and pick your drum plugin. Press Open to choose the kit inside it.
+- Lanes: press Learn on a lane, then hit the drum you want on your keyboard.
+- Press Audition (or play in Logic) to hear the groove. Drag anything orange into
+  a Logic track to print it as MIDI.
+
+There's also a standalone "Drum Vault" app in Applications for trying things outside Logic.

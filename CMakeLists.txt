@@ -1,0 +1,75 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(DrumVault VERSION 0.1.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Universal binary isn't needed: Drum Vault is for Apple Silicon Macs.
+if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
+endif()
+set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "")
+
+# Use a local JUCE checkout if JUCE_DIR is given, otherwise download it.
+if(DEFINED JUCE_DIR)
+    add_subdirectory(${JUCE_DIR} JUCE)
+else()
+    include(FetchContent)
+    FetchContent_Declare(JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG 8.0.4
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+
+if(APPLE)
+    set(DV_FORMATS AU Standalone)
+else()
+    set(DV_FORMATS Standalone)   # Linux/Windows builds are only used to check the code compiles
+endif()
+
+juce_add_plugin(DrumVault
+    PRODUCT_NAME "Drum Vault"
+    COMPANY_NAME "Phil French"
+    BUNDLE_ID com.philfrench.drumvault
+    PLUGIN_MANUFACTURER_CODE Phfr
+    PLUGIN_CODE Drvt
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    AU_MAIN_TYPE kAudioUnitType_MusicDevice
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    FORMATS ${DV_FORMATS})
+
+target_sources(DrumVault PRIVATE
+    Source/Grooves.cpp
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp)
+
+target_compile_definitions(DrumVault PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_VST3=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+target_link_libraries(DrumVault
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_audio_processors
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+# Optional checks: cmake -DDV_TESTS=ON, then run DrumVaultTests
+option(DV_TESTS "Build the Drum Vault checks" OFF)
+if(DV_TESTS)
+    juce_add_console_app(DrumVaultTests PRODUCT_NAME "DrumVaultTests")
+    target_sources(DrumVaultTests PRIVATE tests/ProcessorTest.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+    target_compile_definitions(DrumVaultTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(DrumVaultTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
+endif()
