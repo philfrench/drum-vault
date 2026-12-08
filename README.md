@@ -6,7 +6,9 @@ A tempo-synced combat percussion instrument for Logic Pro (Audio Unit, Apple Sil
 - 24 grooves, a five-step intensity ladder (Empty → Intense), humanise, swing and fills
 - Combat flow: Explore, Into combat, Combat loop, Out of combat
 - Drag any groove, intensity level or combat section straight into Logic as MIDI
-- Learn mode maps each lane to any drum in your kit
+- Learn mode maps each lane to any drum in your kit; save kit setups and recall them in one click
+- Audition grooves on/off: with it off, MIDI regions on the track play through the loaded kit
+- Updates itself: an "Update to 0.N" button appears when a new release is out (restart Logic afterwards)
 
 ## Installing
 

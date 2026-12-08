@@ -67,6 +67,14 @@ public:
     juce::AudioPluginInstance* getSlotInstance (int slot) const;
     juce::String getSlotName (int slot) const;
     juce::String getSlotStatus (int slot) const { return slotStatus[(size_t) slot]; }
+    // Saved kits: a drum plugin + the kit chosen inside it + the lanes, recalled in one click.
+    juce::File getKitsFolder() const;
+    juce::Array<juce::File> getSavedKits() const;
+    bool saveKit (int slot, const juce::String& name);
+    bool loadKit (int slot, const juce::File& file);
+    juce::String getSlotKitName (int slot) const { return slotKitName[(size_t) slot]; }
+    void setSlotKitName (int slot, const juce::String& n) { slotKitName[(size_t) slot] = n; }
+
     int getLaneNote (int slot, int lane) const;
     void setLaneNote (int slot, int lane, int note);
     void previewLane (int slot, int lane);
@@ -113,6 +121,7 @@ private:
 
     std::array<KitSlot, numSlots> slots;
     std::array<juce::String, numSlots> slotStatus;
+    std::array<juce::String, numSlots> slotKitName;
     juce::CriticalSection slotLock;   // held while the audio thread uses the hosted plugins
 
     dv::Groove editedGroove;

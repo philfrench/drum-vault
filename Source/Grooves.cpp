@@ -123,6 +123,7 @@ const char* sectionName (Section s)
         case Section::IntoCombat:  return "Into combat";
         case Section::CombatLoop:  return "Combat loop";
         case Section::OutOfCombat: return "Out of combat";
+        case Section::Groove:
         default:                   return "Groove";
     }
 }
@@ -135,6 +136,7 @@ int sectionBars (Section s, int grooveBars)
         case Section::IntoCombat:  return 2;
         case Section::CombatLoop:  return 8;
         case Section::OutOfCombat: return 2;
+        case Section::Groove:
         default:                   return grooveBars;
     }
 }

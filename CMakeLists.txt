@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(DrumVault VERSION 0.1.0)
+# The build number comes from GitHub Actions; it is the "N" in version 0.N and is what the updater compares.
+if(DEFINED ENV{GITHUB_RUN_NUMBER})
+    set(DV_BUILD_NUMBER $ENV{GITHUB_RUN_NUMBER})
+else()
+    set(DV_BUILD_NUMBER 0)
+endif()
+
+project(DrumVault VERSION 0.${DV_BUILD_NUMBER})
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,9 +53,11 @@ juce_add_plugin(DrumVault
 target_sources(DrumVault PRIVATE
     Source/Grooves.cpp
     Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    Source/Updater.cpp)
 
 target_compile_definitions(DrumVault PUBLIC
+    DV_BUILD_NUMBER=${DV_BUILD_NUMBER}
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
@@ -69,7 +78,7 @@ target_link_libraries(DrumVault
 option(DV_TESTS "Build the Drum Vault checks" OFF)
 if(DV_TESTS)
     juce_add_console_app(DrumVaultTests PRODUCT_NAME "DrumVaultTests")
-    target_sources(DrumVaultTests PRIVATE tests/ProcessorTest.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
-    target_compile_definitions(DrumVaultTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
+    target_sources(DrumVaultTests PRIVATE tests/ProcessorTest.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Updater.cpp)
+    target_compile_definitions(DrumVaultTests PRIVATE DV_BUILD_NUMBER=${DV_BUILD_NUMBER} JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries(DrumVaultTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
 endif()

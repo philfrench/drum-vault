@@ -284,9 +284,78 @@ void DrumVaultProcessor::clearSlot (int slot)
         const ScopedLock sl (slotLock);
         old = std::move (slots[(size_t) slot].instance);
         slots[(size_t) slot].description = {};
+        slotKitName[(size_t) slot] = {};
     }
     old.reset();
     sendChangeMessage();
+}
+
+//==============================================================================
+File DrumVaultProcessor::getKitsFolder() const
+{
+    auto f = getSettingsFolder().getChildFile ("Kits");
+    f.createDirectory();
+    return f;
+}
+
+Array<File> DrumVaultProcessor::getSavedKits() const
+{
+    auto files = getKitsFolder().findChildFiles (File::findFiles, false, "*.dvkit");
+    files.sort();
+    return files;
+}
+
+bool DrumVaultProcessor::saveKit (int slot, const String& name)
+{
+    std::unique_ptr<XmlElement> kit;
+    {
+        const ScopedLock sl (slotLock);
+        auto& s = slots[(size_t) slot];
+        if (s.instance == nullptr)
+            return false;
+
+        kit = std::make_unique<XmlElement> ("DrumVaultKit");
+        kit->setAttribute ("name", name);
+        StringArray notes;
+        for (auto n : s.notes) notes.add (String (n));
+        kit->setAttribute ("notes", notes.joinIntoString (","));
+        kit->addChildElement (s.description.createXml().release());
+        MemoryBlock state;
+        s.instance->getStateInformation (state);
+        kit->createNewChildElement ("PluginState")->addTextElement (state.toBase64Encoding());
+    }
+
+    auto file = getKitsFolder().getChildFile (File::createLegalFileName (name) + ".dvkit");
+    if (! kit->writeTo (file))
+        return false;
+
+    slotKitName[(size_t) slot] = name;
+    sendChangeMessage();
+    return true;
+}
+
+bool DrumVaultProcessor::loadKit (int slot, const File& file)
+{
+    auto kit = parseXML (file);
+    if (kit == nullptr || ! kit->hasTagName ("DrumVaultKit"))
+        return false;
+
+    auto* descXml = kit->getChildByName ("PLUGIN");
+    PluginDescription desc;
+    if (descXml == nullptr || ! desc.loadFromXml (*descXml))
+        return false;
+
+    auto notes = StringArray::fromTokens (kit->getStringAttribute ("notes"), ",", {});
+    for (int l = 0; l < jmin (dv::numLanes, notes.size()); ++l)
+        slots[(size_t) slot].notes[(size_t) l] = notes[l].getIntValue();
+
+    MemoryBlock state;
+    if (auto* st = kit->getChildByName ("PluginState"))
+        state.fromBase64Encoding (st->getAllSubText());
+
+    slotKitName[(size_t) slot] = kit->getStringAttribute ("name", file.getFileNameWithoutExtension());
+    loadPluginIntoSlot (slot, desc, state);
+    return true;
 }
 
 //==============================================================================
@@ -313,14 +382,16 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     hostBpm = bpm;
     hostPlaying = playing;
 
-    const bool audition = auditioning.load() && ! playing;
-    const bool running = playing || audition;
-    if (audition && ! wasRunning) auditionBeat = 0.0;
+    // Audition on: Drum Vault plays its grooves (locked to Logic's position while Logic plays,
+    // on its own clock at Logic's tempo while stopped).
+    // Audition off: it's just your kit, so MIDI regions on this track play through it.
+    const bool running = auditioning.load();
+    if (running && ! wasRunning) auditionBeat = 0.0;
 
     const double beatsPerSample = bpm / 60.0 / sampleRateHz;
     const double startBeat = playing ? ppq : auditionBeat;
     const double endBeat = startBeat + numSamples * beatsPerSample;
-    if (audition) auditionBeat = endBeat;
+    if (running && ! playing) auditionBeat = endBeat;
 
     const int kitA = selectedKit;
     const int kitB = layerKits ? (1 - selectedKit) : -1;
@@ -537,6 +608,7 @@ void DrumVaultProcessor::getStateInformation (MemoryBlock& destData)
         StringArray notes;
         for (auto n : slots[(size_t) i].notes) notes.add (String (n));
         slotXml->setAttribute ("notes", notes.joinIntoString (","));
+        slotXml->setAttribute ("kitName", slotKitName[(size_t) i]);
 
         const ScopedLock sl (slotLock);
         if (auto* inst = slots[(size_t) i].instance.get())
@@ -583,6 +655,7 @@ void DrumVaultProcessor::setStateInformation (const void* data, int sizeInBytes)
         auto notes = StringArray::fromTokens (slotXml->getStringAttribute ("notes"), ",", {});
         for (int l = 0; l < jmin (dv::numLanes, notes.size()); ++l)
             slots[(size_t) i].notes[(size_t) l] = notes[l].getIntValue();
+        slotKitName[(size_t) i] = slotXml->getStringAttribute ("kitName");
 
         if (auto* descXml = slotXml->getChildByName ("PLUGIN"))
         {

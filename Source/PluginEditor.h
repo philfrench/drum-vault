@@ -1,20 +1,26 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "Updater.h"
 
 namespace dvui
 {
-// Colours taken from the Drum Vault design.
-const juce::Colour bg        { 0xff141518 };
-const juce::Colour panel     { 0xff1b1c20 };
-const juce::Colour panelDark { 0xff17181b };
-const juce::Colour raised    { 0xff232429 };
-const juce::Colour selected  { 0xff25211e };
-const juce::Colour line      { 0xff2a2c31 };
-const juce::Colour text      { 0xffe9e7e2 };
-const juce::Colour textDim   { 0xff9a9890 };
-const juce::Colour textFaint { 0xff6f6d66 };
-const juce::Colour accent    { 0xffe8743b };
-const juce::Colour good      { 0xff5fc28a };
+// Cyber neon palette.
+const juce::Colour bg        { 0xff0a0a18 };
+const juce::Colour panel     { 0xff12122a };
+const juce::Colour panelDark { 0xff0e0e21 };
+const juce::Colour raised    { 0xff1b1b38 };
+const juce::Colour selected  { 0xff1a1440 };
+const juce::Colour line      { 0xff26264d };
+const juce::Colour text      { 0xffe8f4ff };
+const juce::Colour textDim   { 0xff8f95c9 };
+const juce::Colour textFaint { 0xff5a5f8f };
+const juce::Colour accent    { 0xff3ee8ff };   // cyan
+const juce::Colour accent2   { 0xffff4fd8 };   // magenta
+const juce::Colour good      { 0xff5bffb0 };
+
+// A neon outline with a soft glow, drawn inside r.
+void neonOutline (juce::Graphics&, juce::Rectangle<float> r, float radius, juce::Colour c, float strength = 1.0f);
+juce::ColourGradient neonGradient (juce::Rectangle<float> r);
 
 juce::Colour laneColour (int lane);
 
@@ -102,6 +108,7 @@ private:
 
     void refreshAll();
     void showLoadMenu (int slot);
+    void askToSaveKit (int slot);
     void openPluginWindow (int slot);
     void closePluginWindow (int slot);
     void openScanWindow();
@@ -110,7 +117,9 @@ private:
     dvui::LookAndFeel lnf;
 
     // Top bar
-    juce::TextButton auditionButton;
+    juce::TextButton auditionButton, updateButton;
+    juce::SharedResourcePointer<Updater> updater;
+    void refreshUpdate();
 
     // Kits
     struct KitPanel : public juce::Component
