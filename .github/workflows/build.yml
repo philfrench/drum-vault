@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+# Only one build at a time; a newer push cancels an older build.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   mac:
     runs-on: macos-latest
@@ -51,11 +56,8 @@ jobs:
           chmod +x "dist/Drum Vault/Install Drum Vault.command"
           cd dist && ditto -c -k --keepParent "Drum Vault" "Drum-Vault-mac.zip"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Drum-Vault-mac
-          path: dist/Drum-Vault-mac.zip
-          retention-days: 3
+      # No upload-artifact step on purpose: it would use the account's Actions storage.
+      # Downloads come from Releases instead, which don't count towards that storage.
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
