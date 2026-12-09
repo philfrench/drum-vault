@@ -6,7 +6,8 @@
 using namespace juce;
 
 static const StringArray fillChoices   { "Off", "1 bar", "2 bars", "4 bars", "8 bars" };
-static const StringArray lengthChoices { "1 bar", "2 bars", "4 bars", "8 bars" };
+static const StringArray lengthChoices { "1 bar", "2 bars", "4 bars", "8 bars", "16 bars" };
+static const StringArray feelChoices   { "Half time", "Normal", "Double time" };
 
 static File settingsFolder()
 {
@@ -29,7 +30,7 @@ void dvLog (const String& message)
     if (! started)
     {
         started = true;
-        if (file.getSize() > 512 * 1024)   // keep it small: start afresh when it gets big
+        if (file.getSize() > 512 * 1024)
             file.deleteFile();
         file.appendText ("\n---- Drum Vault " + Updater::currentVersion() + " ----\n");
     }
@@ -46,9 +47,12 @@ AudioProcessorValueTreeState::ParameterLayout DrumVaultProcessor::createLayout()
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "humanise", 1 }, "Humanise", 0.0f, 1.0f, 0.25f));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "swing", 1 }, "Swing", 0.0f, 1.0f, 0.0f));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "fillEvery", 1 }, "Fill every", fillChoices, 2));
-    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "length", 1 }, "Length", lengthChoices, 2));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "length", 2 }, "Length", lengthChoices, 2));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "feel", 1 }, "Feel", feelChoices, 1));
     return l;
 }
+
+static const char* paramIds[] = { "level", "humanise", "swing", "fillEvery", "length", "feel" };
 
 DrumVaultProcessor::DrumVaultProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", AudioChannelSet::stereo(), true)),
@@ -59,9 +63,11 @@ DrumVaultProcessor::DrumVaultProcessor()
     if (auto xml = parseXML (getSettingsFolder().getChildFile ("KnownPlugins.xml")))
         knownPlugins.recreateFromXml (*xml);
 
-    for (auto id : { "level", "humanise", "swing", "fillEvery", "length" })
+    for (auto id : paramIds)
         params.addParameterListener (id, this);
+    midiLibrary->addChangeListener (this);
 
+    layers[0].groove.builtin = dv::firstGrooveOfStyle (dv::Style::Orchestral);
     dvLog ("Drum Vault started (version " + Updater::currentVersion() + ")");
     rebuildSequence();
 }
@@ -69,13 +75,14 @@ DrumVaultProcessor::DrumVaultProcessor()
 DrumVaultProcessor::~DrumVaultProcessor()
 {
     cancelPendingUpdate();
-    for (auto id : { "level", "humanise", "swing", "fillEvery", "length" })
+    midiLibrary->removeChangeListener (this);
+    for (auto id : paramIds)
         params.removeParameterListener (id, this);
 
     const ScopedLock il (instanceLock);
     const SpinLock::ScopedLockType al (audioLock);
-    for (auto& s : slots)
-        s.instance.reset();
+    for (auto& l : layers)
+        l.instance.reset();
 }
 
 File DrumVaultProcessor::getSettingsFolder() const { return settingsFolder(); }
@@ -89,7 +96,7 @@ void DrumVaultProcessor::saveKnownPlugins()
 Array<PluginDescription> DrumVaultProcessor::getInstrumentPlugins() const
 {
    #if JUCE_MAC
-    return listInstrumentAudioUnits(); // instant, nothing gets loaded
+    return listInstrumentAudioUnits();
    #else
     Array<PluginDescription> out;
     for (auto& d : knownPlugins.getTypes())
@@ -99,35 +106,52 @@ Array<PluginDescription> DrumVaultProcessor::getInstrumentPlugins() const
    #endif
 }
 
+bool DrumVaultProcessor::looksLikeDrumPlugin (const PluginDescription& d)
+{
+    static const StringArray words { "drum", "perc", "kit", "kontakt", "battery", "superior", "ezdrummer", "toontrack",
+                                     "bfd", "ssd", "slate", "addictive", "xln", "abbey", "taiko", "strike", "storm",
+                                     "opus", "eastwest", "east west", "groove agent", "damage", "heavyocity", "spitfire",
+                                     "drummer", "getgood", "mt power", "ujam", "beat", "rhythm", "maschine", "sitala",
+                                     "8dio", "cinesamples", "orchestral tools", "sine", "native instruments" };
+    const auto text = (d.name + " " + d.manufacturerName + " " + d.descriptiveName).toLowerCase();
+    for (auto& w : words)
+        if (text.contains (w))
+            return true;
+    return false;
+}
+
 //==============================================================================
+void DrumVaultProcessor::prepareLayer (Layer& l)
+{
+    if (l.instance == nullptr)
+        return;
+    l.instance->setRateAndBufferSizeDetails (sampleRateHz, hostedBlockSize);
+    l.instance->prepareToPlay (sampleRateHz, hostedBlockSize);
+    l.scratch.setSize (jmax (2, l.instance->getTotalNumInputChannels(), l.instance->getTotalNumOutputChannels()), hostedBlockSize);
+}
+
 void DrumVaultProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sampleRateHz = sampleRate;
-    blockSize = samplesPerBlock;
     hostedBlockSize = jmax (64, samplesPerBlock);
     numPendingOffs = 0;
     dvLog ("prepareToPlay " + String (sampleRate) + " Hz, block " + String (samplesPerBlock));
 
     const ScopedLock il (instanceLock);
-    for (auto& s : slots)
+    for (auto& l : layers)
     {
-        if (s.instance != nullptr)
-        {
-            s.instance->setRateAndBufferSizeDetails (sampleRate, hostedBlockSize);
-            s.instance->prepareToPlay (sampleRate, hostedBlockSize);
-            s.scratch.setSize (jmax (2, s.instance->getTotalNumInputChannels(), s.instance->getTotalNumOutputChannels()), hostedBlockSize);
-        }
-        s.midi.ensureSize (4096);
-        s.chunkMidi.ensureSize (4096);
+        prepareLayer (l);
+        l.midi.ensureSize (4096);
+        l.chunkMidi.ensureSize (4096);
     }
 }
 
 void DrumVaultProcessor::releaseResources()
 {
     const ScopedLock il (instanceLock);
-    for (auto& s : slots)
-        if (s.instance != nullptr)
-            s.instance->releaseResources();
+    for (auto& l : layers)
+        if (l.instance != nullptr)
+            l.instance->releaseResources();
 }
 
 bool DrumVaultProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -137,8 +161,13 @@ bool DrumVaultProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 
 int DrumVaultProcessor::getLengthBars() const
 {
-    const int lengths[] = { 1, 2, 4, 8 };
-    return lengths[jlimit (0, 3, (int) params.getRawParameterValue ("length")->load())];
+    const int lengths[] = { 1, 2, 4, 8, 16 };
+    return lengths[jlimit (0, 4, (int) params.getRawParameterValue ("length")->load())];
+}
+
+dv::Feel DrumVaultProcessor::getFeel() const
+{
+    return (dv::Feel) jlimit (0, 2, (int) params.getRawParameterValue ("feel")->load());
 }
 
 int DrumVaultProcessor::getSectionBars (dv::Section s) const
@@ -156,15 +185,14 @@ void DrumVaultProcessor::changeSectionBars (dv::Section s, int direction)
 
     int idx = 0;
     while (idx < 7 && choices[idx] < sectionBars[(size_t) i]) ++idx;
-    idx = jlimit (0, 7, idx + (direction > 0 ? 1 : -1));
-    sectionBars[(size_t) i] = choices[idx];
+    sectionBars[(size_t) i] = choices[jlimit (0, 7, idx + (direction > 0 ? 1 : -1))];
     rebuildSequence();
     sendChangeMessage();
 }
 
 int DrumVaultProcessor::getLoopBars() const
 {
-    return playingSection == dv::Section::Groove ? dv::grooveLoopBars (currentGroove(), getLengthBars())
+    return playingSection == dv::Section::Groove ? dv::grooveLoopBars (grooveFor (0), getLengthBars())
                                                  : getSectionBars (playingSection);
 }
 
@@ -176,31 +204,82 @@ dv::PlayOptions DrumVaultProcessor::currentOptions() const
     o.humanise = params.getRawParameterValue ("humanise")->load();
     o.swing = params.getRawParameterValue ("swing")->load();
     o.fillEvery = fills[jlimit (0, 4, (int) params.getRawParameterValue ("fillEvery")->load())];
+    o.feel = getFeel();
+    o.intoStyle = intoStyle;
+    o.outStyle = outStyle;
     o.seed = variationSeed;
     return o;
 }
 
 //==============================================================================
-dv::Groove DrumVaultProcessor::currentGroove() const
+int DrumVaultProcessor::grooveOwner() const
 {
-    if (grooveEdited)
-        return editedGroove;
-    auto& lib = dv::grooveLibrary();
-    return lib[(size_t) jlimit (0, (int) lib.size() - 1, grooveIndex)];
+    return (selectedLayer == 0 || layers[(size_t) selectedLayer].followMain) ? 0 : selectedLayer;
 }
 
-void DrumVaultProcessor::setGrooveIndex (int index)
+dv::Groove DrumVaultProcessor::grooveFor (int layerIndex) const
 {
-    grooveIndex = jlimit (0, (int) dv::grooveLibrary().size() - 1, index);
-    grooveEdited = false;
+    const int owner = (layerIndex == 0 || layers[(size_t) layerIndex].followMain) ? 0 : layerIndex;
+    const auto& l = layers[(size_t) owner];
+
+    if (l.grooveEdited)
+        return l.edited;
+
+    if (l.groove.isMidi())
+    {
+        const auto key = l.groove.midiFile.getFullPathName() + "|" + String ((int) l.style);
+        auto it = midiCache.find (key);
+        if (it != midiCache.end())
+            return it->second;
+
+        dv::Groove g;
+        if (MidiLibrary::loadGroove (l.groove.midiFile, l.style, g))
+        {
+            if (midiCache.size() > 200) midiCache.clear();
+            midiCache[key] = g;
+            return g;
+        }
+    }
+
+    const auto& lib = dv::grooveLibrary();
+    return lib[(size_t) jlimit (0, (int) lib.size() - 1, l.groove.builtin)];
+}
+
+static int takeOwnership (std::array<Layer, DrumVaultProcessor::maxLayers>& layers, int selected)
+{
+    if (selected > 0 && layers[(size_t) selected].followMain)
+        layers[(size_t) selected].followMain = false;
+    return selected;
+}
+
+void DrumVaultProcessor::chooseBuiltinGroove (int index)
+{
+    auto& l = layers[(size_t) takeOwnership (layers, selectedLayer)];
+    l.groove = { jlimit (0, (int) dv::grooveLibrary().size() - 1, index), {} };
+    l.grooveEdited = false;
     playingSection = dv::Section::Groove;
+    rebuildSequence();
+    sendChangeMessage();
+}
+
+void DrumVaultProcessor::chooseMidiGroove (const File& file)
+{
+    auto& l = layers[(size_t) takeOwnership (layers, selectedLayer)];
+    l.groove = { l.groove.builtin, file };
+    l.grooveEdited = false;
+    playingSection = dv::Section::Groove;
+    dvLog ("Chose MIDI groove " + file.getFullPathName());
     rebuildSequence();
     sendChangeMessage();
 }
 
 void DrumVaultProcessor::toggleStep (int lane, int step)
 {
-    auto g = currentGroove();
+    auto& l = layers[(size_t) grooveOwner()];
+    auto g = grooveFor (grooveOwner());
+    if (g.isMidi())
+        return;
+
     auto row = g.lanes[(size_t) lane].paddedRight ('.', g.steps());
     if (! isPositiveAndBelow (step, row.length()))
         return;
@@ -208,50 +287,133 @@ void DrumVaultProcessor::toggleStep (int lane, int step)
     const auto ch = row[step];
     const juce_wchar next = ch == '.' ? 'X' : (ch == 'X' ? 'x' : '.');
     g.lanes[(size_t) lane] = row.substring (0, step) + String::charToString (next) + row.substring (step + 1);
-    editedGroove = g;
-    grooveEdited = true;
+    l.edited = g;
+    l.grooveEdited = true;
     rebuildSequence();
     sendChangeMessage();
 }
 
 void DrumVaultProcessor::newVariation()
 {
+    auto& l = layers[(size_t) grooveOwner()];
+    if (l.groove.isMidi())
+        return;
     variationSeed = (uint32) Random::getSystemRandom().nextInt (1 << 30) + 1;
-    auto& lib = dv::grooveLibrary();
-    editedGroove = dv::makeVariation (lib[(size_t) jlimit (0, (int) lib.size() - 1, grooveIndex)], variationSeed);
-    grooveEdited = true;
+    const auto& lib = dv::grooveLibrary();
+    l.edited = dv::makeVariation (lib[(size_t) jlimit (0, (int) lib.size() - 1, l.groove.builtin)], variationSeed);
+    l.grooveEdited = true;
     rebuildSequence();
     sendChangeMessage();
 }
 
 void DrumVaultProcessor::resetGroove()
 {
-    grooveEdited = false;
+    layers[(size_t) grooveOwner()].grooveEdited = false;
     variationSeed = 1;
     rebuildSequence();
     sendChangeMessage();
 }
 
-void DrumVaultProcessor::selectKit (int k)
+//==============================================================================
+void DrumVaultProcessor::selectLayer (int i)
 {
-    selectedKit = jlimit (0, numSlots - 1, k);
-    if (currentGroove().style != activeStyle())
+    selectedLayer = jlimit (0, numLayers - 1, i);
+    learnLane = -1;
+    sendChangeMessage();
+}
+
+int DrumVaultProcessor::addLayer()
+{
+    if (numLayers >= maxLayers)
+        return -1;
+
+    const int i = numLayers;
     {
-        grooveIndex = dv::firstGrooveOfStyle (activeStyle());
-        grooveEdited = false;
+        const ScopedLock il (instanceLock);
+        const SpinLock::ScopedLockType al (audioLock);
+        auto& l = layers[(size_t) i];
+        l = Layer();
+        l.style = layers[0].style;
+        l.notes.fill (-1);       // nothing plays until you Learn which lanes this layer should play
+        l.groove.builtin = dv::firstGrooveOfStyle (l.style);
+        layerStatus[(size_t) i] = {};
+        numLayers++;
     }
+    dvLog ("Added layer " + String (i + 1));
+    selectLayer (i);
+    rebuildSequence();
+    return i;
+}
+
+void DrumVaultProcessor::removeLayer (int index)
+{
+    if (! isPositiveAndBelow (index, numLayers))
+        return;
+
+    if (numLayers == 1)
+    {
+        clearLayer (0);
+        return;
+    }
+
+    if (onLayerAboutToChange)
+        for (int i = index; i < numLayers; ++i)
+            onLayerAboutToChange (i);
+
+    std::unique_ptr<AudioPluginInstance> old;
+    {
+        const ScopedLock il (instanceLock);
+        const SpinLock::ScopedLockType al (audioLock);
+        old = std::move (layers[(size_t) index].instance);
+        for (int j = index; j < numLayers - 1; ++j)
+        {
+            layers[(size_t) j] = std::move (layers[(size_t) j + 1]);
+            layerStatus[(size_t) j] = layerStatus[(size_t) j + 1];
+        }
+        layers[(size_t) numLayers - 1] = Layer();
+        layerStatus[(size_t) numLayers - 1] = {};
+        numLayers--;
+        if (index == 0)
+            layers[0].followMain = false;  // the new first layer is the main one
+        clearPendingOffs = true;
+    }
+    old.reset();
+    dvLog ("Removed layer " + String (index + 1));
+    selectLayer (jmin (selectedLayer, numLayers - 1));
+    rebuildSequence();
+}
+
+void DrumVaultProcessor::setLayerStyle (int i, dv::Style style)
+{
+    auto& l = layers[(size_t) i];
+    if (l.notes == dv::defaultNotes (l.style))
+        l.notes = dv::defaultNotes (style);
+    l.style = style;
+
+    if (! l.groove.isMidi() && dv::grooveLibrary()[(size_t) l.groove.builtin].style != style)
+    {
+        l.groove.builtin = dv::firstGrooveOfStyle (style);
+        l.grooveEdited = false;
+    }
+    midiCache.clear();
+    dvLog ("Layer " + String (i + 1) + " set to " + dv::styleName (style));
     rebuildSequence();
     sendChangeMessage();
 }
 
-void DrumVaultProcessor::setSlotStyle (int slot, dv::Style style)
+void DrumVaultProcessor::setLayerFollowMain (int i, bool follow)
 {
-    auto& s = slots[(size_t) slot];
-    if (s.notes == dv::defaultNotes (s.style))   // untouched lanes follow the kit type
-        s.notes = dv::defaultNotes (style);
-    s.style = style;
-    dvLog ("Kit " + String (slot + 1) + " set to " + dv::styleName (style));
-    selectKit (selectedKit); // picks a matching groove if needed
+    if (i == 0) return;
+    layers[(size_t) i].followMain = follow;
+    rebuildSequence();
+    sendChangeMessage();
+}
+
+void DrumVaultProcessor::setLayerMuted (int i, bool muted)
+{
+    layers[(size_t) i].muted = muted;
+    rebuildSequence();
+    sendChangeMessage();
 }
 
 void DrumVaultProcessor::parameterChanged (const String&, float)
@@ -265,49 +427,103 @@ void DrumVaultProcessor::handleAsyncUpdate()
     sendChangeMessage();
 }
 
+void DrumVaultProcessor::changeListenerCallback (ChangeBroadcaster*)
+{
+    sendChangeMessage(); // the MIDI library finished scanning
+}
+
+int DrumVaultProcessor::noteFor (int layerIndex, const dv::Hit& h, bool fromMainGroove) const
+{
+    const auto& l = layers[(size_t) layerIndex];
+    if (h.note < 0)
+        return l.notes[(size_t) jlimit (0, dv::numLanes - 1, h.lane)];
+
+    if (! fromMainGroove || layerIndex == 0)
+        return h.note;   // a MIDI groove's own note, on the kit it came from
+
+    // A MIDI groove on the main kit, followed by another layer: translate through the lanes.
+    for (int lane = 0; lane < dv::numLanes; ++lane)
+        if (layers[0].notes[(size_t) lane] == h.note)
+            return l.notes[(size_t) lane];
+    return -1;
+}
+
 void DrumVaultProcessor::rebuildSequence()
 {
     auto seq = std::make_shared<Sequence>();
     const int bars = getLoopBars();
+    const auto opts = currentOptions();
     seq->lengthBeats = bars * 4.0;
 
-    for (auto& h : dv::renderSection (playingSection, currentGroove(), currentOptions(), bars))
-        if (h.beat >= 0.0 && h.beat < seq->lengthBeats)
-            seq->hits.push_back (h);
+    const auto mainHits = dv::renderSection (playingSection, grooveFor (0), opts, bars);
+
+    for (int i = 0; i < numLayers; ++i)
+    {
+        const auto& l = layers[(size_t) i];
+        if (l.muted)
+            continue;
+
+        const bool viaMain = i == 0 || l.followMain;
+        const auto own = viaMain ? std::vector<dv::Hit>() : dv::renderSection (playingSection, grooveFor (i), opts, bars);
+
+        for (auto& h : (viaMain ? mainHits : own))
+        {
+            if (h.beat < 0.0 || h.beat >= seq->lengthBeats)
+                continue;
+            const int note = noteFor (i, h, viaMain);
+            if (note >= 0)
+                seq->hits.push_back ({ h.beat, i, note, h.velocity });
+        }
+    }
+
+    std::sort (seq->hits.begin(), seq->hits.end(), [] (const SeqHit& a, const SeqHit& b) { return a.beat < b.beat; });
 
     const SpinLock::ScopedLockType sl (sequenceLock);
     sequence = std::move (seq);
 }
 
 //==============================================================================
-int DrumVaultProcessor::getLaneNote (int slot, int lane) const { return slots[(size_t) slot].notes[(size_t) lane]; }
-void DrumVaultProcessor::setLaneNote (int slot, int lane, int note) { slots[(size_t) slot].notes[(size_t) lane] = jlimit (0, 127, note); }
-void DrumVaultProcessor::previewLane (int slot, int lane) { previewNote[(size_t) slot] = getLaneNote (slot, lane); }
-AudioPluginInstance* DrumVaultProcessor::getSlotInstance (int slot) const { return slots[(size_t) slot].instance.get(); }
+int DrumVaultProcessor::getLaneNote (int i, int lane) const { return layers[(size_t) i].notes[(size_t) lane]; }
 
-String DrumVaultProcessor::getSlotName (int slot) const
+void DrumVaultProcessor::setLaneNote (int i, int lane, int note)
 {
-    return slots[(size_t) slot].instance != nullptr ? slots[(size_t) slot].description.name : String ("Empty");
+    layers[(size_t) i].notes[(size_t) lane] = note < 0 ? -1 : jlimit (0, 127, note);
 }
 
-void DrumVaultProcessor::loadPluginIntoSlot (int slot, const PluginDescription& desc, const MemoryBlock& stateToRestore)
+void DrumVaultProcessor::previewLane (int i, int lane)
 {
-    slotStatus[(size_t) slot] = "Loading " + desc.name + "...";
-    dvLog ("Loading " + desc.name + " (" + desc.fileOrIdentifier + ") into kit " + String (slot + 1));
+    const int n = getLaneNote (i, lane);
+    if (n >= 0)
+        previewNote[(size_t) i] = n;
+}
+
+AudioPluginInstance* DrumVaultProcessor::getLayerInstance (int i) const { return layers[(size_t) i].instance.get(); }
+
+String DrumVaultProcessor::getLayerName (int i) const
+{
+    const auto& l = layers[(size_t) i];
+    if (l.instance == nullptr) return "Empty";
+    return l.kitName.isNotEmpty() ? l.kitName : l.description.name;
+}
+
+void DrumVaultProcessor::loadPluginIntoLayer (int index, const PluginDescription& desc, const MemoryBlock& stateToRestore)
+{
+    layerStatus[(size_t) index] = "Loading " + desc.name + "...";
+    dvLog ("Loading " + desc.name + " (" + desc.fileOrIdentifier + ") into layer " + String (index + 1));
     sendChangeMessage();
 
     WeakReference<DrumVaultProcessor> weakThis (this);
 
     formatManager.createPluginInstanceAsync (desc, sampleRateHz, hostedBlockSize,
-        [weakThis, slot, desc, stateToRestore] (std::unique_ptr<AudioPluginInstance> inst, const String& error)
+        [weakThis, index, desc, stateToRestore] (std::unique_ptr<AudioPluginInstance> inst, const String& error)
         {
             auto* self = weakThis.get();
-            if (self == nullptr)
+            if (self == nullptr || index >= self->numLayers)
                 return;
 
             if (inst == nullptr)
             {
-                self->slotStatus[(size_t) slot] = "Couldn't load: " + error;
+                self->layerStatus[(size_t) index] = "Couldn't load: " + error;
                 dvLog ("Load failed: " + error);
                 self->sendChangeMessage();
                 return;
@@ -323,8 +539,8 @@ void DrumVaultProcessor::loadPluginIntoSlot (int slot, const PluginDescription& 
                 inst->setStateInformation (stateToRestore.getData(), (int) stateToRestore.getSize());
             }
 
-            if (self->onSlotAboutToChange)
-                self->onSlotAboutToChange (slot);
+            if (self->onLayerAboutToChange)
+                self->onLayerAboutToChange (index);
 
             const int channels = jmax (2, inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels());
             AudioBuffer<float> scratch (channels, self->hostedBlockSize);
@@ -332,11 +548,11 @@ void DrumVaultProcessor::loadPluginIntoSlot (int slot, const PluginDescription& 
             {
                 const ScopedLock il (self->instanceLock);
                 const SpinLock::ScopedLockType al (self->audioLock);
-                auto& s = self->slots[(size_t) slot];
-                old = std::move (s.instance);
-                s.scratch = std::move (scratch);
-                s.instance = std::move (inst);
-                s.description = desc;
+                auto& l = self->layers[(size_t) index];
+                old = std::move (l.instance);
+                l.scratch = std::move (scratch);
+                l.instance = std::move (inst);
+                l.description = desc;
             }
 
             if (old != nullptr)
@@ -345,27 +561,28 @@ void DrumVaultProcessor::loadPluginIntoSlot (int slot, const PluginDescription& 
                 old.reset();
             }
 
-            self->slotStatus[(size_t) slot] = {};
+            self->layerStatus[(size_t) index] = {};
             dvLog ("Loaded " + desc.name + " with " + String (channels) + " channels");
+            self->rebuildSequence();
             self->sendChangeMessage();
         });
 }
 
-void DrumVaultProcessor::clearSlot (int slot)
+void DrumVaultProcessor::clearLayer (int i)
 {
-    if (onSlotAboutToChange)
-        onSlotAboutToChange (slot);
+    if (onLayerAboutToChange)
+        onLayerAboutToChange (i);
 
     std::unique_ptr<AudioPluginInstance> old;
     {
         const ScopedLock il (instanceLock);
         const SpinLock::ScopedLockType al (audioLock);
-        old = std::move (slots[(size_t) slot].instance);
-        slots[(size_t) slot].description = {};
-        slots[(size_t) slot].kitName = {};
+        old = std::move (layers[(size_t) i].instance);
+        layers[(size_t) i].description = {};
+        layers[(size_t) i].kitName = {};
     }
     old.reset();
-    dvLog ("Cleared kit " + String (slot + 1));
+    dvLog ("Cleared layer " + String (i + 1));
     sendChangeMessage();
 }
 
@@ -384,25 +601,32 @@ Array<File> DrumVaultProcessor::getSavedKits() const
     return files;
 }
 
-bool DrumVaultProcessor::saveKit (int slot, const String& name)
+dv::Style DrumVaultProcessor::savedKitStyle (const File& f)
+{
+    if (auto xml = parseXML (f))
+        return (dv::Style) jlimit (0, dv::numStyles - 1, xml->getIntAttribute ("style", 0));
+    return dv::Style::Orchestral;
+}
+
+bool DrumVaultProcessor::saveKit (int i, const String& name)
 {
     auto kit = std::make_unique<XmlElement> ("DrumVaultKit");
     {
         const ScopedLock il (instanceLock);
-        auto& s = slots[(size_t) slot];
-        if (s.instance == nullptr)
+        auto& l = layers[(size_t) i];
+        if (l.instance == nullptr)
             return false;
 
         kit->setAttribute ("name", name);
-        kit->setAttribute ("style", (int) s.style);
+        kit->setAttribute ("style", (int) l.style);
         StringArray notes;
-        for (auto n : s.notes) notes.add (String (n));
+        for (auto n : l.notes) notes.add (String (n));
         kit->setAttribute ("notes", notes.joinIntoString (","));
-        kit->addChildElement (s.description.createXml().release());
+        kit->addChildElement (l.description.createXml().release());
 
-        dvLog ("Saving kit '" + name + "': asking " + s.description.name + " for its settings");
+        dvLog ("Saving kit '" + name + "': asking " + l.description.name + " for its settings");
         MemoryBlock state;
-        s.instance->getStateInformation (state);
+        l.instance->getStateInformation (state);
         kit->createNewChildElement ("PluginState")->addTextElement (state.toBase64Encoding());
     }
 
@@ -410,13 +634,13 @@ bool DrumVaultProcessor::saveKit (int slot, const String& name)
     if (! kit->writeTo (file))
         return false;
 
-    slots[(size_t) slot].kitName = name;
+    layers[(size_t) i].kitName = name;
     dvLog ("Saved kit to " + file.getFullPathName());
     sendChangeMessage();
     return true;
 }
 
-bool DrumVaultProcessor::loadKit (int slot, const File& file)
+bool DrumVaultProcessor::loadKit (int i, const File& file)
 {
     auto kit = parseXML (file);
     if (kit == nullptr || ! kit->hasTagName ("DrumVaultKit"))
@@ -427,55 +651,50 @@ bool DrumVaultProcessor::loadKit (int slot, const File& file)
     if (descXml == nullptr || ! desc.loadFromXml (*descXml))
         return false;
 
-    auto& s = slots[(size_t) slot];
-    s.style = kit->getIntAttribute ("style", 0) == 1 ? dv::Style::DrumKit : dv::Style::Orchestral;
+    auto& l = layers[(size_t) i];
+    const auto style = (dv::Style) jlimit (0, dv::numStyles - 1, kit->getIntAttribute ("style", 0));
     auto notes = StringArray::fromTokens (kit->getStringAttribute ("notes"), ",", {});
-    for (int l = 0; l < jmin (dv::numLanes, notes.size()); ++l)
-        s.notes[(size_t) l] = notes[l].getIntValue();
+    for (int n = 0; n < jmin (dv::numLanes, notes.size()); ++n)
+        l.notes[(size_t) n] = notes[n].getIntValue();
+    l.kitName = kit->getStringAttribute ("name", file.getFileNameWithoutExtension());
 
     MemoryBlock state;
     if (auto* st = kit->getChildByName ("PluginState"))
         state.fromBase64Encoding (st->getAllSubText());
 
-    s.kitName = kit->getStringAttribute ("name", file.getFileNameWithoutExtension());
-    dvLog ("Loading saved kit '" + s.kitName + "'");
-    selectKit (slot);
-    loadPluginIntoSlot (slot, desc, state);
+    dvLog ("Loading saved kit '" + l.kitName + "'");
+    const auto keepNotes = l.notes;
+    setLayerStyle (i, style);
+    l.notes = keepNotes;
+    loadPluginIntoLayer (i, desc, state);
     return true;
 }
 
 //==============================================================================
 void DrumVaultProcessor::processHostedPlugins (AudioBuffer<float>& out, int numSamples)
 {
-    // Never wait here: if a plugin is being swapped right now, skip this block.
-    const SpinLock::ScopedTryLockType al (audioLock);
-    if (! al.isLocked())
+    for (int i = 0; i < numLayers; ++i)
     {
-        for (auto& s : slots) s.midi.clear();
-        return;
-    }
-
-    for (auto& s : slots)
-    {
-        if (s.instance == nullptr)
+        auto& l = layers[(size_t) i];
+        if (l.instance == nullptr)
         {
-            s.midi.clear();
+            l.midi.clear();
             continue;
         }
 
-        s.instance->setPlayHead (getPlayHead());
+        l.instance->setPlayHead (getPlayHead());
 
         // Hand the plugin blocks no bigger than it was prepared for.
         for (int done = 0; done < numSamples;)
         {
-            const int n = jmin (hostedBlockSize, numSamples - done, s.scratch.getNumSamples());
+            const int n = jmin (hostedBlockSize, numSamples - done, l.scratch.getNumSamples());
             if (n <= 0) break;
 
-            AudioBuffer<float> view (s.scratch.getArrayOfWritePointers(), s.scratch.getNumChannels(), n);
+            AudioBuffer<float> view (l.scratch.getArrayOfWritePointers(), l.scratch.getNumChannels(), n);
             view.clear();
-            s.chunkMidi.clear();
-            s.chunkMidi.addEvents (s.midi, done, n, -done);
-            s.instance->processBlock (view, s.chunkMidi);
+            l.chunkMidi.clear();
+            l.chunkMidi.addEvents (l.midi, done, n, -done);
+            l.instance->processBlock (view, l.chunkMidi);
 
             const int outs = jmin (2, view.getNumChannels());
             for (int ch = 0; ch < out.getNumChannels(); ++ch)
@@ -483,8 +702,7 @@ void DrumVaultProcessor::processHostedPlugins (AudioBuffer<float>& out, int numS
 
             done += n;
         }
-
-        s.midi.clear();
+        l.midi.clear();
     }
 }
 
@@ -493,6 +711,17 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     ScopedNoDenormals noDenormals;
     buffer.clear();
     const int numSamples = buffer.getNumSamples();
+
+    // Never wait: if the stack is being changed right now, skip this block.
+    const SpinLock::ScopedTryLockType al (audioLock);
+    if (! al.isLocked())
+    {
+        midiMessages.clear();
+        return;
+    }
+
+    if (clearPendingOffs.exchange (false))
+        numPendingOffs = 0;
 
     double bpm = hostBpm.load();
     bool playing = false;
@@ -508,9 +737,8 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     hostBpm = bpm;
     hostPlaying = playing;
 
-    // Audition on: Drum Vault plays its grooves (locked to Logic's position while Logic plays,
-    // on its own clock at Logic's tempo while stopped). Audition off: it's just your kit, so
-    // MIDI regions on this track play through it.
+    // Audition on: Drum Vault plays its grooves (locked to Logic while it plays, at Logic's tempo
+    // while it's stopped). Audition off: it's just your kit, so MIDI on this track plays through it.
     const bool running = auditioning.load();
     if (running && ! wasRunning) auditionBeat = 0.0;
 
@@ -519,16 +747,13 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     const double endBeat = startBeat + numSamples * beatsPerSample;
     if (running && ! playing) auditionBeat = endBeat;
 
-    const int kitA = selectedKit;
-    const int kitB = layerKits ? (1 - selectedKit) : -1;
-
-    // Note-offs left over from earlier blocks.
     for (int i = 0; i < numPendingOffs;)
     {
         auto& p = pendingOffs[(size_t) i];
         if (p.samplesLeft < numSamples)
         {
-            slots[(size_t) p.slot].midi.addEvent (MidiMessage::noteOff (1, p.note), jlimit (0, numSamples - 1, (int) p.samplesLeft));
+            if (p.layer < numLayers)
+                layers[(size_t) p.layer].midi.addEvent (MidiMessage::noteOff (1, p.note), jlimit (0, numSamples - 1, (int) p.samplesLeft));
             pendingOffs[(size_t) i] = pendingOffs[(size_t) --numPendingOffs];
         }
         else
@@ -540,17 +765,19 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
 
     const double offLengthSamples = 0.2 / beatsPerSample;
 
-    auto hit = [&] (int slot, int note, float velocity, int offset)
+    auto hit = [&] (int layerIndex, int note, float velocity, int offset)
     {
-        slots[(size_t) slot].midi.addEvent (MidiMessage::noteOn (1, note, (uint8) jlimit (1, 127, (int) (velocity * 127.0f))), offset);
+        auto& m = layers[(size_t) layerIndex].midi;
+        m.addEvent (MidiMessage::noteOn (1, note, (uint8) jlimit (1, 127, (int) (velocity * 127.0f))), offset);
         const double off = offset + offLengthSamples;
         if (off < numSamples)
-            slots[(size_t) slot].midi.addEvent (MidiMessage::noteOff (1, note), (int) off);
+            m.addEvent (MidiMessage::noteOff (1, note), (int) off);
         else if (numPendingOffs < (int) pendingOffs.size())
-            pendingOffs[(size_t) numPendingOffs++] = { slot, note, off - numSamples };
+            pendingOffs[(size_t) numPendingOffs++] = { layerIndex, note, off - numSamples };
     };
 
-    // Your keyboard (and MIDI regions on the track): learn, and play straight through to the kit.
+    // Your keyboard (and MIDI regions on the track) go to the selected layer, and can Learn a lane.
+    const int target = jlimit (0, numLayers - 1, selectedLayer);
     for (const auto meta : midiMessages)
     {
         const auto m = meta.getMessage();
@@ -559,21 +786,20 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
             const int lane = learnLane.load();
             if (lane >= 0)
             {
-                setLaneNote (kitA, lane, m.getNoteNumber());
+                setLaneNote (target, lane, m.getNoteNumber());
                 learnLane = -1;
                 learnedSomething = true;
             }
         }
-        slots[(size_t) kitA].midi.addEvent (m, meta.samplePosition);
-        if (kitB >= 0) slots[(size_t) kitB].midi.addEvent (m, meta.samplePosition);
+        layers[(size_t) target].midi.addEvent (m, meta.samplePosition);
     }
     midiMessages.clear();
 
-    for (int s = 0; s < numSlots; ++s)
+    for (int i = 0; i < numLayers; ++i)
     {
-        const int n = previewNote[(size_t) s].exchange (-1);
+        const int n = previewNote[(size_t) i].exchange (-1);
         if (n >= 0)
-            hit (s, n, 0.85f, 0);
+            hit (i, n, 0.85f, 0);
     }
 
     if (running)
@@ -587,20 +813,13 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
         if (seq != nullptr && seq->lengthBeats > 0.0)
         {
             const double L = seq->lengthBeats;
-            const double firstLoop = std::floor (startBeat / L);
-            const double lastLoop = std::floor (endBeat / L);
-
-            for (double k = firstLoop; k <= lastLoop; k += 1.0)
+            for (double k = std::floor (startBeat / L); k <= std::floor (endBeat / L); k += 1.0)
                 for (auto& h : seq->hits)
                 {
                     const double t = k * L + h.beat;
-                    if (t < startBeat || t >= endBeat)
+                    if (t < startBeat || t >= endBeat || h.layer >= numLayers)
                         continue;
-
-                    const int offset = jlimit (0, numSamples - 1, (int) ((t - startBeat) / beatsPerSample));
-                    hit (kitA, slots[(size_t) kitA].notes[(size_t) h.lane], h.velocity, offset);
-                    if (kitB >= 0)
-                        hit (kitB, slots[(size_t) kitB].notes[(size_t) h.lane], h.velocity, offset);
+                    hit (h.layer, h.note, h.velocity, jlimit (0, numSamples - 1, (int) ((t - startBeat) / beatsPerSample)));
                 }
 
             double pos = std::fmod (startBeat, L);
@@ -615,9 +834,9 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
 
     if (wasRunning && ! running)
     {
-        for (auto& s : slots)
+        for (auto& l : layers)
             for (int ch = 1; ch <= 16; ++ch)
-                s.midi.addEvent (MidiMessage::allNotesOff (ch), 0);
+                l.midi.addEvent (MidiMessage::allNotesOff (ch), 0);
         numPendingOffs = 0;
     }
     wasRunning = running;
@@ -626,15 +845,23 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
 }
 
 //==============================================================================
+std::vector<dv::Hit> DrumVaultProcessor::renderLayer (int i, dv::Section s, const dv::PlayOptions& o, int bars) const
+{
+    const bool viaMain = i == 0 || layers[(size_t) i].followMain;
+    return dv::renderSection (s, grooveFor (viaMain ? 0 : i), o, bars);
+}
+
 File DrumVaultProcessor::writeMidiFile (dv::Section section, int levelOverride)
 {
     auto opts = currentOptions();
     if (levelOverride >= 0)
         opts.level = levelOverride;
 
-    const auto groove = currentGroove();
+    const int i = selectedLayer;
+    const bool viaMain = i == 0 || layers[(size_t) i].followMain;
+    const auto groove = grooveFor (i);
     const int bars = section == dv::Section::Groove ? dv::grooveLoopBars (groove, getLengthBars()) : getSectionBars (section);
-    const auto hits = dv::renderSection (section, groove, opts, bars);
+    const auto hits = renderLayer (i, section, opts, bars);
 
     constexpr int ticks = 960;
     MidiMessageSequence track;
@@ -644,7 +871,8 @@ File DrumVaultProcessor::writeMidiFile (dv::Section section, int levelOverride)
     double lastBeat = bars * 4.0;
     for (auto& h : hits)
     {
-        const int note = slots[(size_t) selectedKit].notes[(size_t) h.lane];
+        const int note = noteFor (i, h, viaMain);
+        if (note < 0) continue;
         const double t = h.beat * ticks;
         track.addEvent (MidiMessage::noteOn (1, note, (uint8) jlimit (1, 127, (int) (h.velocity * 127.0f))), t);
         track.addEvent (MidiMessage::noteOff (1, note), t + ticks * 0.2);
@@ -658,9 +886,12 @@ File DrumVaultProcessor::writeMidiFile (dv::Section section, int levelOverride)
     mf.addTrack (track);
 
     const String barsText = String (bars) + (bars == 1 ? " bar" : " bars");
+    const String feel = opts.feel == dv::Feel::Half ? " half time" : (opts.feel == dv::Feel::Double ? " double time" : "");
     String name = section == dv::Section::Groove
-                    ? groove.name + " - " + dv::levelName (opts.level) + " - " + barsText
+                    ? groove.name + " - " + dv::levelName (opts.level) + feel + " - " + barsText
                     : String (dv::sectionName (section)) + " - " + groove.name + " - " + barsText;
+    if (numLayers > 1)
+        name = getLayerName (i) + " - " + name;
 
     auto dir = File::getSpecialLocation (File::tempDirectory).getChildFile ("Drum Vault MIDI");
     dir.createDirectory();
@@ -674,59 +905,79 @@ File DrumVaultProcessor::writeMidiFile (dv::Section section, int levelOverride)
 }
 
 //==============================================================================
+static void writeGroove (XmlElement& parent, const dv::Groove& g)
+{
+    auto* e = parent.createNewChildElement ("EditedGroove");
+    e->setAttribute ("name", g.name);
+    e->setAttribute ("folder", g.folder);
+    e->setAttribute ("style", (int) g.style);
+    e->setAttribute ("steps", g.stepsPerBar);
+    for (int l = 0; l < dv::numLanes; ++l)
+        e->setAttribute ("lane" + String (l), g.lanes[(size_t) l]);
+}
+
+static dv::Groove readGroove (const XmlElement& e)
+{
+    dv::Groove g;
+    g.name = e.getStringAttribute ("name");
+    g.folder = e.getStringAttribute ("folder");
+    g.style = (dv::Style) jlimit (0, dv::numStyles - 1, e.getIntAttribute ("style", 0));
+    g.stepsPerBar = e.getIntAttribute ("steps", 16) == 12 ? 12 : 16;
+    for (int l = 0; l < dv::numLanes; ++l)
+        g.lanes[(size_t) l] = e.getStringAttribute ("lane" + String (l), String().paddedRight ('.', g.stepsPerBar));
+    return g;
+}
+
 void DrumVaultProcessor::getStateInformation (MemoryBlock& destData)
 {
-    ValueTree root ("DrumVault");
-    root.setProperty ("version", 2, nullptr);
-    root.setProperty ("grooveIndex", grooveIndex, nullptr);
-    root.setProperty ("selectedKit", selectedKit, nullptr);
-    root.setProperty ("layer", layerKits, nullptr);
-    root.setProperty ("seed", (int) variationSeed, nullptr);
+    XmlElement root ("DrumVault");
+    root.setAttribute ("version", 3);
+    root.setAttribute ("selectedLayer", selectedLayer);
+    root.setAttribute ("seed", (int) variationSeed);
+    root.setAttribute ("intoStyle", intoStyle);
+    root.setAttribute ("outStyle", outStyle);
 
     StringArray sections;
     for (auto b : sectionBars) sections.add (String (b));
-    root.setProperty ("sections", sections.joinIntoString (","), nullptr);
+    root.setAttribute ("sections", sections.joinIntoString (","));
 
-    if (grooveEdited)
-    {
-        ValueTree g ("EditedGroove");
-        g.setProperty ("name", editedGroove.name, nullptr);
-        g.setProperty ("style", (int) editedGroove.style, nullptr);
-        for (int l = 0; l < dv::numLanes; ++l)
-            g.setProperty ("lane" + String (l), editedGroove.lanes[(size_t) l], nullptr);
-        root.appendChild (g, nullptr);
-    }
+    if (auto p = params.copyState().createXml())
+        root.addChildElement (p.release());
 
-    root.appendChild (params.copyState(), nullptr);
-    auto xml = root.createXml();
-
-    // Ask each hosted plugin for its settings. No audio lock is held, so the plugin can take as long
-    // as it likes (or wait for its own audio) without freezing anything.
+    // Ask each hosted plugin for its settings with no audio lock held, so a plugin that takes its
+    // time (or waits for its own audio) can't freeze anything.
     const ScopedLock il (instanceLock);
-    for (int i = 0; i < numSlots; ++i)
+    for (int i = 0; i < numLayers; ++i)
     {
-        auto& s = slots[(size_t) i];
-        auto* slotXml = xml->createNewChildElement ("Slot");
-        slotXml->setAttribute ("index", i);
-        slotXml->setAttribute ("style", (int) s.style);
-        slotXml->setAttribute ("kitName", s.kitName);
+        const auto& l = layers[(size_t) i];
+        auto* x = root.createNewChildElement ("Layer");
+        x->setAttribute ("index", i);
+        x->setAttribute ("style", (int) l.style);
+        x->setAttribute ("kitName", l.kitName);
+        x->setAttribute ("followMain", l.followMain);
+        x->setAttribute ("muted", l.muted);
+        x->setAttribute ("groove", l.groove.builtin);
+        x->setAttribute ("midiGroove", l.groove.midiFile.getFullPathName());
 
         StringArray notes;
-        for (auto n : s.notes) notes.add (String (n));
-        slotXml->setAttribute ("notes", notes.joinIntoString (","));
+        for (auto n : l.notes) notes.add (String (n));
+        x->setAttribute ("notes", notes.joinIntoString (","));
 
-        if (s.instance != nullptr)
+        if (l.grooveEdited)
+            writeGroove (*x, l.edited);
+
+        if (l.instance != nullptr)
         {
-            slotXml->addChildElement (s.description.createXml().release());
+            x->addChildElement (l.description.createXml().release());
             MemoryBlock state;
-            dvLog ("Saving project: asking " + s.description.name + " for its settings");
-            s.instance->getStateInformation (state);
+            dvLog ("Saving project: asking " + l.description.name + " for its settings");
+            l.instance->getStateInformation (state);
             dvLog ("... got " + String ((int) state.getSize()) + " bytes");
-            slotXml->createNewChildElement ("PluginState")->addTextElement (state.toBase64Encoding());
+            x->createNewChildElement ("PluginState")->addTextElement (state.toBase64Encoding());
         }
     }
 
-    copyXmlToBinary (*xml, destData);
+    copyXmlToBinary (root, destData);
 }
 
 void DrumVaultProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -736,59 +987,85 @@ void DrumVaultProcessor::setStateInformation (const void* data, int sizeInBytes)
         return;
 
     dvLog ("Restoring project settings");
-    grooveIndex = xml->getIntAttribute ("grooveIndex", 0);
-    selectedKit = jlimit (0, numSlots - 1, xml->getIntAttribute ("selectedKit", 0));
-    layerKits = xml->getBoolAttribute ("layer", false);
     variationSeed = (uint32) jmax (1, xml->getIntAttribute ("seed", 1));
+    intoStyle = xml->getIntAttribute ("intoStyle", 0);
+    outStyle = xml->getIntAttribute ("outStyle", 0);
 
     auto sections = StringArray::fromTokens (xml->getStringAttribute ("sections", "4,2,8,2"), ",", {});
     for (int i = 0; i < jmin (numSections, sections.size()); ++i)
         sectionBars[(size_t) i] = jlimit (1, 16, sections[i].getIntValue());
 
-    grooveEdited = false;
-    if (auto* g = xml->getChildByName ("EditedGroove"))
-    {
-        editedGroove.name = g->getStringAttribute ("name");
-        editedGroove.style = g->getIntAttribute ("style", 0) == 1 ? dv::Style::DrumKit : dv::Style::Orchestral;
-        for (int l = 0; l < dv::numLanes; ++l)
-            editedGroove.lanes[(size_t) l] = g->getStringAttribute ("lane" + String (l), "................");
-        grooveEdited = true;
-    }
-
     if (auto* p = xml->getChildByName (params.state.getType()))
         params.replaceState (ValueTree::fromXml (*p));
 
-    for (auto* slotXml : xml->getChildWithTagNameIterator ("Slot"))
+    // Take out whatever is loaded now (safely), then rebuild the stack from the saved settings.
+    if (onLayerAboutToChange)
+        for (int i = 0; i < maxLayers; ++i)
+            onLayerAboutToChange (i);
     {
-        const int i = slotXml->getIntAttribute ("index", -1);
-        if (! isPositiveAndBelow (i, numSlots))
+        std::vector<std::unique_ptr<AudioPluginInstance>> old;
+        {
+            const ScopedLock il (instanceLock);
+            const SpinLock::ScopedLockType al (audioLock);
+            for (auto& l : layers)
+            {
+                old.push_back (std::move (l.instance));
+                l = Layer();
+            }
+            numLayers = 1;
+            clearPendingOffs = true;
+        }
+    }
+    midiCache.clear();
+
+    // Older versions saved "Slot"s and a single groove index; newer ones save "Layer"s.
+    const int oldGroove = xml->getIntAttribute ("grooveIndex", -1);
+    int count = 0;
+    for (auto* x : xml->getChildIterator())
+    {
+        if (! (x->hasTagName ("Layer") || x->hasTagName ("Slot")) || count >= maxLayers)
             continue;
 
-        auto& s = slots[(size_t) i];
-        s.style = slotXml->getIntAttribute ("style", 0) == 1 ? dv::Style::DrumKit : dv::Style::Orchestral;
-        s.kitName = slotXml->getStringAttribute ("kitName");
-        auto notes = StringArray::fromTokens (slotXml->getStringAttribute ("notes"), ",", {});
-        for (int l = 0; l < jmin (dv::numLanes, notes.size()); ++l)
-            s.notes[(size_t) l] = notes[l].getIntValue();
+        const int i = count++;
+        auto& l = layers[(size_t) i];
+        l.style = (dv::Style) jlimit (0, dv::numStyles - 1, x->getIntAttribute ("style", 0));
+        l.kitName = x->getStringAttribute ("kitName");
+        l.followMain = x->getBoolAttribute ("followMain", true);
+        l.muted = x->getBoolAttribute ("muted", false);
+        l.groove.builtin = x->getIntAttribute ("groove", oldGroove >= 0 ? oldGroove : dv::firstGrooveOfStyle (l.style));
+        if (auto path = x->getStringAttribute ("midiGroove"); path.isNotEmpty())
+            l.groove.midiFile = File (path);
 
-        if (auto* descXml = slotXml->getChildByName ("PLUGIN"))
+        auto notes = StringArray::fromTokens (x->getStringAttribute ("notes"), ",", {});
+        for (int n = 0; n < jmin (dv::numLanes, notes.size()); ++n)
+            l.notes[(size_t) n] = notes[n].getIntValue();
+
+        if (auto* g = x->getChildByName ("EditedGroove"))
+        {
+            l.edited = readGroove (*g);
+            l.grooveEdited = true;
+        }
+
+        if (auto* descXml = x->getChildByName ("PLUGIN"))
         {
             PluginDescription desc;
             if (desc.loadFromXml (*descXml))
             {
                 MemoryBlock state;
-                if (auto* st = slotXml->getChildByName ("PluginState"))
+                if (auto* st = x->getChildByName ("PluginState"))
                     state.fromBase64Encoding (st->getAllSubText());
 
                 MessageManager::callAsync ([weakThis = WeakReference<DrumVaultProcessor> (this), i, desc, state]
                 {
                     if (auto* self = weakThis.get())
-                        self->loadPluginIntoSlot (i, desc, state);
+                        self->loadPluginIntoLayer (i, desc, state);
                 });
             }
         }
     }
 
+    numLayers = jmax (1, count);
+    selectedLayer = jlimit (0, numLayers - 1, xml->getIntAttribute ("selectedLayer", xml->getIntAttribute ("selectedKit", 0)));
     rebuildSequence();
     sendChangeMessage();
 }

@@ -2,20 +2,34 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Grooves.h"
+#include "MidiLibrary.h"
 
 // Writes to ~/Library/Application Support/Drum Vault/Drum Vault log.txt, so problems can be traced.
 // Never call from the audio thread.
 void dvLog (const juce::String& message);
 
-// One kit slot: a hosted drum plugin (Superior Drummer 3, Kontakt...) plus which MIDI note
-// each lane triggers on it, and whether it's an orchestral or a drum kit.
-struct KitSlot
+// Which groove a layer plays: one of Drum Vault's own, or a MIDI file from your libraries.
+struct GrooveRef
+{
+    int builtin = 0;
+    juce::File midiFile;
+    bool isMidi() const { return midiFile != juce::File(); }
+};
+
+// One layer of the kit stack: a hosted plugin (Superior Drummer 3, Kontakt, a triangle...), what kind
+// of kit it is, which note each lane plays on it (-1 = that lane is off), and what it plays.
+struct Layer
 {
     std::unique_ptr<juce::AudioPluginInstance> instance;
     juce::PluginDescription description;
+    juce::String kitName;
     dv::Style style = dv::Style::Orchestral;
     std::array<int, dv::numLanes> notes = dv::defaultNotes (dv::Style::Orchestral);
-    juce::String kitName;
+    bool followMain = true;    // layers after the first: play the main groove, or their own
+    bool muted = false;
+    GrooveRef groove;
+    dv::Groove edited;
+    bool grooveEdited = false;
     juce::AudioBuffer<float> scratch;
     juce::MidiBuffer midi, chunkMidi;
 };
@@ -23,10 +37,11 @@ struct KitSlot
 class DrumVaultProcessor : public juce::AudioProcessor,
                            public juce::ChangeBroadcaster,
                            private juce::AudioProcessorValueTreeState::Listener,
-                           private juce::AsyncUpdater
+                           private juce::AsyncUpdater,
+                           private juce::ChangeListener
 {
 public:
-    static constexpr int numSlots = 2;
+    static constexpr int maxLayers = 6;
     static constexpr int numSections = 4; // Explore, Into combat, Combat loop, Out of combat
 
     DrumVaultProcessor();
@@ -59,104 +74,123 @@ public:
     juce::AudioProcessorValueTreeState params;
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;   // only used off the Mac
+    juce::SharedResourcePointer<MidiLibrary> midiLibrary;
     juce::File getSettingsFolder() const;
     void saveKnownPlugins();
     juce::Array<juce::PluginDescription> getInstrumentPlugins() const;
+    static bool looksLikeDrumPlugin (const juce::PluginDescription& d);
 
-    std::function<void (int slot)> onSlotAboutToChange; // lets the editor close a plugin's window first
+    std::function<void (int layer)> onLayerAboutToChange; // lets the editor close a plugin's window first
 
-    void loadPluginIntoSlot (int slot, const juce::PluginDescription& desc, const juce::MemoryBlock& stateToRestore = {});
-    void clearSlot (int slot);
-    juce::AudioPluginInstance* getSlotInstance (int slot) const;
-    juce::String getSlotName (int slot) const;
-    juce::String getSlotStatus (int slot) const { return slotStatus[(size_t) slot]; }
+    // The kit stack
+    int getNumLayers() const { return numLayers; }
+    int addLayer();                    // returns the new layer's index, or -1 if the stack is full
+    void removeLayer (int layer);
+    const Layer& layer (int i) const { return layers[(size_t) i]; }
+    int selectedLayer = 0;
+    void selectLayer (int i);
 
-    dv::Style getSlotStyle (int slot) const { return slots[(size_t) slot].style; }
-    void setSlotStyle (int slot, dv::Style style);
-    dv::Style activeStyle() const { return getSlotStyle (selectedKit); }
+    void loadPluginIntoLayer (int layer, const juce::PluginDescription& desc, const juce::MemoryBlock& stateToRestore = {});
+    void clearLayer (int layer);
+    juce::AudioPluginInstance* getLayerInstance (int layer) const;
+    juce::String getLayerName (int layer) const;
+    juce::String getLayerStatus (int layer) const { return layerStatus[(size_t) layer]; }
+    void setLayerStyle (int layer, dv::Style style);
+    void setLayerFollowMain (int layer, bool follow);
+    void setLayerMuted (int layer, bool muted);
+    void setLayerKitName (int layer, const juce::String& name) { layers[(size_t) layer].kitName = name; }
+    dv::Style activeStyle() const { return layers[(size_t) grooveOwner()].style; }   // style of the groove being shown
 
-    // Saved kits: a drum plugin + the kit chosen inside it + kit type + lanes, recalled in one click.
+    // Saved kits: a plugin + the kit chosen inside it + kit type + lanes, recalled in one click.
     juce::File getKitsFolder() const;
     juce::Array<juce::File> getSavedKits() const;
-    bool saveKit (int slot, const juce::String& name);
-    bool loadKit (int slot, const juce::File& file);
-    juce::String getSlotKitName (int slot) const { return slots[(size_t) slot].kitName; }
-    void setSlotKitName (int slot, const juce::String& n) { slots[(size_t) slot].kitName = n; }
+    static dv::Style savedKitStyle (const juce::File& f);
+    bool saveKit (int layer, const juce::String& name);
+    bool loadKit (int layer, const juce::File& file);
 
-    int getLaneNote (int slot, int lane) const;
-    void setLaneNote (int slot, int lane, int note);
-    void previewLane (int slot, int lane);
-
-    int selectedKit = 0;
-    bool layerKits = false;
-    void selectKit (int k);
+    int getLaneNote (int layer, int lane) const;
+    void setLaneNote (int layer, int lane, int note);   // -1 = off
+    void previewLane (int layer, int lane);
 
     std::atomic<int> learnLane { -1 };
     std::atomic<bool> learnedSomething { false };
 
-    // Grooves
-    int grooveIndex = 0;
-    dv::Groove currentGroove() const;
-    void setGrooveIndex (int index);
-    void toggleStep (int lane, int step);   // step counts across all bars of the groove
+    // Grooves (for the selected layer; a layer that follows the main groove shows the main one)
+    int grooveOwner() const;           // the layer whose groove the selected layer plays
+    dv::Groove grooveFor (int layer) const;
+    dv::Groove currentGroove() const { return grooveFor (selectedLayer); }
+    GrooveRef currentGrooveRef() const { return layers[(size_t) grooveOwner()].groove; }
+    void chooseBuiltinGroove (int index);
+    void chooseMidiGroove (const juce::File& file);
+    void toggleStep (int lane, int step);
     void newVariation();
     void resetGroove();
 
-    // Combat sections and their lengths in bars.
+    // Combat sections
     dv::Section playingSection = dv::Section::Groove;
     void setPlayingSection (dv::Section s) { playingSection = s; rebuildSequence(); sendChangeMessage(); }
     int getSectionBars (dv::Section s) const;
     void changeSectionBars (dv::Section s, int direction);
+    int intoStyle = 0, outStyle = 0;
+    void setIntoStyle (int s) { intoStyle = s; rebuildSequence(); sendChangeMessage(); }
+    void setOutStyle (int s)  { outStyle = s;  rebuildSequence(); sendChangeMessage(); }
 
     std::atomic<bool> auditioning { false };
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<bool> hostPlaying { false };
     std::atomic<double> loopBeat { -1.0 };
-    int getLengthBars() const;   // the Length buttons
-    int getLoopBars() const;     // what's actually looping now
+    int getLengthBars() const;
+    int getLoopBars() const;
+    dv::Feel getFeel() const;
 
     dv::PlayOptions currentOptions() const;
 
+    // MIDI for dragging into Logic: the selected layer's part, with its own notes.
     juce::File writeMidiFile (dv::Section section, int levelOverride = -1);
 
 private:
     void parameterChanged (const juce::String& id, float value) override;
     void handleAsyncUpdate() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void rebuildSequence();
     void processHostedPlugins (juce::AudioBuffer<float>& out, int numSamples);
+    void prepareLayer (Layer& l);
+    int noteFor (int layer, const dv::Hit& h, bool fromMainGroove) const;
+    std::vector<dv::Hit> renderLayer (int layer, dv::Section s, const dv::PlayOptions& o, int bars) const;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
-    std::array<KitSlot, numSlots> slots;
-    std::array<juce::String, numSlots> slotStatus;
+    std::array<Layer, maxLayers> layers;
+    int numLayers = 1;
+    std::array<juce::String, maxLayers> layerStatus;
     std::array<int, numSections> sectionBars { 4, 2, 8, 2 };
+    juce::uint32 variationSeed = 1;
+
+    // A cache of MIDI-file grooves already read from disk.
+    mutable std::map<juce::String, dv::Groove> midiCache;
 
     // Two locks, so the audio thread never waits:
-    //  - instanceLock: held by non-audio threads while they use or replace a hosted plugin
-    //    (asking it for its settings, saving a kit, swapping it out).
-    //  - audioLock: held only for the instant a plugin pointer is swapped. The audio thread just
-    //    tries it and skips a block if it's busy, instead of blocking.
+    //  - instanceLock: held by non-audio threads while they use or replace a hosted plugin.
+    //  - audioLock: held only for the instant plugins are swapped. The audio thread just tries it,
+    //    and skips a block if it's busy rather than blocking.
     juce::CriticalSection instanceLock;
     juce::SpinLock audioLock;
 
-    dv::Groove editedGroove;
-    bool grooveEdited = false;
-    juce::uint32 variationSeed = 1;
-
-    struct Sequence { std::vector<dv::Hit> hits; double lengthBeats = 4.0; };
+    struct SeqHit { double beat; int layer; int note; float velocity; };
+    struct Sequence { std::vector<SeqHit> hits; double lengthBeats = 4.0; };
     std::shared_ptr<const Sequence> sequence;
     juce::SpinLock sequenceLock;
 
     // Audio-thread state
     double sampleRateHz = 44100.0;
-    int blockSize = 512;
-    int hostedBlockSize = 2048;   // the biggest block we ever hand to a hosted plugin
+    int hostedBlockSize = 512;
     double auditionBeat = 0.0;
+    std::atomic<bool> clearPendingOffs { false };
     bool wasRunning = false;
-    struct PendingOff { int slot, note; double samplesLeft; };
-    std::array<PendingOff, 256> pendingOffs {};
+    struct PendingOff { int layer, note; double samplesLeft; };
+    std::array<PendingOff, 512> pendingOffs {};
     int numPendingOffs = 0;
-    std::array<std::atomic<int>, numSlots> previewNote { -1, -1 };
+    std::array<std::atomic<int>, maxLayers> previewNote { -1, -1, -1, -1, -1, -1 };
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (DrumVaultProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumVaultProcessor)

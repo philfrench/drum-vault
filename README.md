@@ -2,13 +2,14 @@
 
 A tempo-synced combat percussion instrument for Logic Pro (Audio Unit, Apple Silicon).
 
-- Load your own drum plugins inside it (Superior Drummer 3, Kontakt libraries and so on) in two kit slots
-- 24 grooves, a five-step intensity ladder (Empty → Intense), humanise, swing and fills
-- Combat flow: Explore, Into combat, Combat loop, Out of combat
-- Drag any groove, intensity level or combat section straight into Logic as MIDI
-- Learn mode maps each lane to any drum in your kit; save kit setups and recall them in one click
-- Audition grooves on/off: with it off, MIDI regions on the track play through the loaded kit
-- Updates itself: an "Update to 0.N" button appears when a new release is out (restart Logic afterwards)
+- A kit stack of up to 6 layers: your drum plugins (Superior Drummer 3, Kontakt libraries and so on), each
+  playing the main groove through its own lanes, or a groove of its own
+- Kit types: Orchestral, Drum kit and Percussion, each with its own lanes and groove folders
+- 80-odd built-in grooves including triplet feels, plus your libraries' own MIDI grooves
+- Intensity ladder (Empty to Intense), humanise, swing, fills, half/double time, up to 16 bars
+- Combat flow: Explore, Into combat, Combat loop, Out of combat, with a choice of intro and outro styles
+- Drag any groove, intensity level or section into Logic as MIDI; Learn mode for lanes; saved kits
+- Updates itself
 
 ## Installing
 

@@ -18,10 +18,8 @@ const juce::Colour accent    { 0xff3ee8ff };   // cyan
 const juce::Colour accent2   { 0xffff4fd8 };   // magenta
 const juce::Colour good      { 0xff5bffb0 };
 
-// A neon outline with a soft glow, drawn inside r.
 void neonOutline (juce::Graphics&, juce::Rectangle<float> r, float radius, juce::Colour c, float strength = 1.0f);
 juce::ColourGradient neonGradient (juce::Rectangle<float> r);
-
 juce::Colour laneColour (int lane);
 
 class LookAndFeel : public juce::LookAndFeel_V4
@@ -32,6 +30,7 @@ public:
     void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float min, float max,
                            juce::Slider::SliderStyle, juce::Slider&) override;
     juce::Font getTextButtonFont (juce::TextButton&, int h) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override;
 };
 
 // A tile you can click, or drag straight into Logic as a MIDI file.
@@ -41,16 +40,17 @@ public:
     std::function<juce::File()> makeFile;
     std::function<void()> onClick;
     juce::String title, subtitle, badge;
-    std::vector<float> shape;   // little bar graph, 0..1
+    std::vector<float> shape;
     bool isSelected = false;
-    bool solid = false;          // the big gradient footer button
+    bool solid = false;
 
-    // Optional "-" / "+" buttons to change the length (combat sections).
-    std::function<void (int direction)> onLengthChange;
+    std::function<void (int direction)> onLengthChange;   // optional "-" / "+"
     juce::TextButton lessButton { "-" }, moreButton { "+" };
+    juce::ComboBox picker;                                // optional style menu
+    bool hasPicker = false;
+
     DragTile();
     void resized() override;
-
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -67,12 +67,12 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    int page = 0;              // which bar of a multi-bar groove is shown
+    int page = 0;
     bool followPlayhead = true;
 
 private:
     DrumVaultProcessor& proc;
-    juce::Rectangle<float> cellBounds (int lane, int step) const;
+    juce::Rectangle<float> cellBounds (int row, int step, int rows, int stepsPerBar) const;
 };
 
 class PluginWindow : public juce::DocumentWindow
@@ -116,11 +116,17 @@ private:
     void selectedRowsChanged (int lastRowSelected) override;
 
     void refreshAll();
-    void showLoadMenu (int slot);
-    void askToSaveKit (int slot);
-    void openPluginWindow (int slot);
-    void closePluginWindow (int slot);
+    void refreshUpdate();
+    void rebuildGrooveList();
+    void showLoadMenu (int layer);
+    void showTypeMenu (int layer);
+    void showPartMenu (int layer);
+    void showFoldersMenu();
+    void askToSaveKit (int layer);
+    void openPluginWindow (int layer);
+    void closePluginWindow (int layer);
     void openScanWindow();
+    void setParam (const char* id, int index);
 
     DrumVaultProcessor& proc;
     dvui::LookAndFeel lnf;
@@ -129,45 +135,48 @@ private:
     // Top bar
     juce::TextButton auditionButton, updateButton;
     juce::SharedResourcePointer<Updater> updater;
-    void refreshUpdate();
 
-    // Kits
-    struct KitPanel : public juce::Component
+    // Kit stack
+    struct LayerRow : public juce::Component
     {
-        int slot = 0;
-        juce::String title, name, status;
-        bool isSelected = false;
+        int index = 0;
+        juce::String name, info;
+        bool isSelected = false, muted = false, loaded = false;
         std::function<void()> onSelect;
-        juce::TextButton loadButton { "Load" }, openButton { "Open" }, saveButton { "Save" }, typeButton;
-        KitPanel();
+        juce::TextButton muteButton { "M" };
+        LayerRow();
         void paint (juce::Graphics&) override;
         void resized() override;
         void mouseUp (const juce::MouseEvent&) override { if (onSelect) onSelect(); }
     };
-    std::array<KitPanel, DrumVaultProcessor::numSlots> kitPanels;
-    juce::ToggleButton layerToggle { "Layer both kits" };
+    std::array<LayerRow, DrumVaultProcessor::maxLayers> layerRows;
+    juce::TextButton addLayerButton { "+ Add layer" };
+    juce::TextButton loadButton { "Load" }, openButton { "Open" }, saveButton { "Save" },
+                     typeButton, partButton, removeButton { "Remove" };
 
     // Lanes
     struct LaneRow : public juce::Component, public juce::SettableTooltipClient
     {
         int lane = 0;
         juce::String laneText, noteText;
-        bool learning = false;
+        bool learning = false, off = false;
         std::function<void()> onPreview;
-        juce::TextButton learnButton { "Learn" };
+        juce::TextButton learnButton { "Learn" }, offButton { "x" };
         LaneRow();
         void paint (juce::Graphics&) override;
         void resized() override;
-        void mouseUp (const juce::MouseEvent& e) override { if (e.x < getWidth() - 70 && onPreview) onPreview(); }
+        void mouseUp (const juce::MouseEvent& e) override { if (e.x < getWidth() - 90 && onPreview) onPreview(); }
     };
     std::array<LaneRow, dv::numLanes> laneRows;
 
     // Grooves
+    juce::ComboBox sourceBox, folderBox;
+    juce::TextButton foldersButton { "Folders" };
     juce::ListBox grooveList;
+    struct Row { bool midi; int builtin; juce::File file; juce::String name, tag; };
+    std::vector<Row> rows;
     juce::TextButton variationButton { "New variation" }, resetButton { "Reset" };
     std::array<juce::TextButton, 4> pageButtons;
-    std::vector<int> visibleGrooves;   // library indexes shown in the list (the kit type's grooves)
-    void showTypeMenu (int slot);
     std::array<dvui::DragTile, dv::numLevels> levelTiles;
     dvui::StepGrid grid { proc };
     juce::Slider humaniseSlider, swingSlider;
@@ -177,14 +186,16 @@ private:
 
     // Combat flow + footer
     std::array<dvui::DragTile, 4> sectionTiles;
-    std::array<juce::TextButton, 4> lengthButtons;
+    std::array<juce::TextButton, 5> lengthButtons;
+    std::array<juce::TextButton, 3> feelButtons;
     dvui::DragTile dragGrooveTile;
 
-    std::array<std::unique_ptr<dvui::PluginWindow>, DrumVaultProcessor::numSlots> pluginWindows;
+    std::array<std::unique_ptr<dvui::PluginWindow>, DrumVaultProcessor::maxLayers> pluginWindows;
     std::unique_ptr<dvui::ScanWindow> scanWindow;
+    std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> grooveHeaderArea, combatHeaderArea;
     double lastBeatShown = -2.0;
+    bool showingMidi = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumVaultEditor)
 };
