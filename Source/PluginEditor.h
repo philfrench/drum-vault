@@ -43,7 +43,13 @@ public:
     juce::String title, subtitle, badge;
     std::vector<float> shape;   // little bar graph, 0..1
     bool isSelected = false;
-    bool solid = false;          // the big orange footer button
+    bool solid = false;          // the big gradient footer button
+
+    // Optional "-" / "+" buttons to change the length (combat sections).
+    std::function<void (int direction)> onLengthChange;
+    juce::TextButton lessButton { "-" }, moreButton { "+" };
+    DragTile();
+    void resized() override;
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -60,6 +66,9 @@ public:
     explicit StepGrid (DrumVaultProcessor& p) : proc (p) {}
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
+
+    int page = 0;              // which bar of a multi-bar groove is shown
+    bool followPlayhead = true;
 
 private:
     DrumVaultProcessor& proc;
@@ -115,6 +124,7 @@ private:
 
     DrumVaultProcessor& proc;
     dvui::LookAndFeel lnf;
+    juce::TooltipWindow tooltipWindow { this, 500 };
 
     // Top bar
     juce::TextButton auditionButton, updateButton;
@@ -128,7 +138,7 @@ private:
         juce::String title, name, status;
         bool isSelected = false;
         std::function<void()> onSelect;
-        juce::TextButton loadButton { "Load" }, openButton { "Open" };
+        juce::TextButton loadButton { "Load" }, openButton { "Open" }, saveButton { "Save" }, typeButton;
         KitPanel();
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -138,10 +148,10 @@ private:
     juce::ToggleButton layerToggle { "Layer both kits" };
 
     // Lanes
-    struct LaneRow : public juce::Component
+    struct LaneRow : public juce::Component, public juce::SettableTooltipClient
     {
         int lane = 0;
-        juce::String noteText;
+        juce::String laneText, noteText;
         bool learning = false;
         std::function<void()> onPreview;
         juce::TextButton learnButton { "Learn" };
@@ -155,6 +165,9 @@ private:
     // Grooves
     juce::ListBox grooveList;
     juce::TextButton variationButton { "New variation" }, resetButton { "Reset" };
+    std::array<juce::TextButton, 4> pageButtons;
+    std::vector<int> visibleGrooves;   // library indexes shown in the list (the kit type's grooves)
+    void showTypeMenu (int slot);
     std::array<dvui::DragTile, dv::numLevels> levelTiles;
     dvui::StepGrid grid { proc };
     juce::Slider humaniseSlider, swingSlider;

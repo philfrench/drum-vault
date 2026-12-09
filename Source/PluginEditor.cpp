@@ -113,6 +113,25 @@ void LookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, flo
 }
 
 //==============================================================================
+DragTile::DragTile()
+{
+    for (auto* b : { &lessButton, &moreButton })
+        addChildComponent (*b);
+    lessButton.onClick = [this] { if (onLengthChange) onLengthChange (-1); };
+    moreButton.onClick = [this] { if (onLengthChange) onLengthChange (+1); };
+    lessButton.setTooltip ("Shorter");
+    moreButton.setTooltip ("Longer");
+}
+
+void DragTile::resized()
+{
+    const bool show = onLengthChange != nullptr;
+    lessButton.setVisible (show);
+    moreButton.setVisible (show);
+    moreButton.setBounds (getWidth() - 12 - 24, 7, 24, 22);
+    lessButton.setBounds (getWidth() - 12 - 24 - 4 - 24, 7, 24, 22);
+}
+
 void DragTile::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced (0.5f);
@@ -138,16 +157,18 @@ void DragTile::paint (Graphics& g)
     }
 
     auto area = getLocalBounds().reduced (12, 9);
-    auto top = area.removeFromTop (18);
+    auto top = area.removeFromTop (onLengthChange ? 22 : 18);
     g.setColour (text);
     g.setFont (uiFont (13.0f, true));
     g.drawText (title, top, Justification::centredLeft);
     if (badge.isNotEmpty())
     {
-        g.setColour (textDim);
-        g.setFont (monoFont (11.0f));
-        g.drawText (badge, top, Justification::centredRight);
+        g.setColour (onLengthChange ? accent : textDim);
+        g.setFont (monoFont (11.5f));
+        g.drawText (badge, top.withTrimmedRight (onLengthChange ? 58 : 0), Justification::centredRight);
     }
+    if (onLengthChange)
+        area.removeFromTop (4);
 
     if (subtitle.isNotEmpty())
     {
@@ -200,7 +221,7 @@ void DragTile::mouseUp (const MouseEvent&)
 //==============================================================================
 Rectangle<float> StepGrid::cellBounds (int lane, int step) const
 {
-    const float labelW = 52.0f, headerH = 16.0f, gap = 3.0f;
+    const float labelW = 68.0f, headerH = 16.0f, gap = 3.0f;
     const float cw = (getWidth() - labelW) / (float) dv::stepsPerBar;
     const float ch = (getHeight() - headerH) / (float) dv::numLanes;
     return { labelW + step * cw + gap * 0.5f, headerH + lane * ch + gap * 0.5f, cw - gap, ch - gap };
@@ -209,16 +230,27 @@ Rectangle<float> StepGrid::cellBounds (int lane, int step) const
 void StepGrid::paint (Graphics& g)
 {
     const auto groove = proc.currentGroove();
+    const int bars = groove.bars();
+    page = jlimit (0, bars - 1, page);
+    const int base = page * dv::stepsPerBar;
     const int level = (int) proc.params.getRawParameterValue ("level")->load();
     const double beat = proc.loopBeat.load();
-    const int playStep = (beat >= 0.0 && proc.playingSection == dv::Section::Groove) ? ((int) (beat * 4.0)) % dv::stepsPerBar : -1;
+
+    int playStep = -1;
+    if (beat >= 0.0 && proc.playingSection == dv::Section::Groove)
+    {
+        const int absStep = (int) (beat * 4.0);
+        if ((absStep / dv::stepsPerBar) % bars == page)
+            playStep = absStep % dv::stepsPerBar;
+    }
 
     g.setFont (monoFont (10.0f));
     for (int s = 0; s < dv::stepsPerBar; s += 4)
     {
         g.setColour (textFaint);
         auto c = cellBounds (0, s);
-        g.drawText (String (s / 4 + 1), (int) c.getX(), 0, 20, 14, Justification::centredLeft);
+        g.drawText (bars > 1 ? String (page + 1) + "." + String (s / 4 + 1) : String (s / 4 + 1),
+                    (int) c.getX(), 0, 30, 14, Justification::centredLeft);
     }
 
     for (int lane = 0; lane < dv::numLanes; ++lane)
@@ -226,13 +258,12 @@ void StepGrid::paint (Graphics& g)
         auto first = cellBounds (lane, 0);
         g.setColour (textDim);
         g.setFont (uiFont (12.0f));
-        g.drawText (dv::laneName (lane), 0, (int) first.getY(), 50, (int) first.getHeight(), Justification::centredLeft);
+        g.drawFittedText (dv::laneName (groove.style, lane), 0, (int) first.getY(), 64, (int) first.getHeight(), Justification::centredLeft, 1, 0.8f);
 
-        const auto& row = groove.lanes[(size_t) lane];
         for (int step = 0; step < dv::stepsPerBar; ++step)
         {
-            const char raw = step < row.length() ? (char) row[step] : '.';
-            const char ch = dv::applyLevel (level, lane, raw, step);
+            const char raw = groove.at (lane, base + step);
+            const char ch = dv::applyLevel (groove.style, level, lane, raw, step);
             auto c = cellBounds (lane, step);
 
             Colour fill = (step % 4 == 0) ? Colour (0xff1d1d3d) : Colour (0xff16162f);
@@ -263,7 +294,7 @@ void StepGrid::mouseDown (const MouseEvent& e)
         for (int step = 0; step < dv::stepsPerBar; ++step)
             if (cellBounds (lane, step).expanded (1.5f).contains (e.position))
             {
-                proc.toggleStep (lane, step);
+                proc.toggleStep (lane, page * dv::stepsPerBar + step);
                 return;
             }
 }
@@ -273,6 +304,7 @@ PluginWindow::PluginWindow (AudioPluginInstance& inst, std::function<void()> onC
     : DocumentWindow (inst.getName(), bg, DocumentWindow::closeButton), closed (std::move (onClose))
 {
     setUsingNativeTitleBar (true);
+    dvLog ("Opening window for " + inst.getName());
     AudioProcessorEditor* ed = inst.hasEditor() ? inst.createEditorIfNeeded() : nullptr;
     if (ed == nullptr)
         ed = new GenericAudioProcessorEditor (inst);
@@ -307,8 +339,12 @@ void ScanWindow::closeButtonPressed()
 //==============================================================================
 DrumVaultEditor::KitPanel::KitPanel()
 {
-    addAndMakeVisible (loadButton);
-    addAndMakeVisible (openButton);
+    for (auto* b : { &loadButton, &openButton, &saveButton, &typeButton })
+        addAndMakeVisible (*b);
+    loadButton.setTooltip ("Pick a drum plugin or one of your saved kits");
+    openButton.setTooltip ("Open the plugin's own window, e.g. to choose a kit inside Kontakt");
+    saveButton.setTooltip ("Save this plugin, its kit and your lanes so you can recall them in one click");
+    typeButton.setTooltip ("Orchestral or drum kit: changes what the lanes mean and which grooves you see");
 }
 
 void DrumVaultEditor::KitPanel::paint (Graphics& g)
@@ -326,7 +362,7 @@ void DrumVaultEditor::KitPanel::paint (Graphics& g)
     }
 
     auto a = getLocalBounds().reduced (12, 10);
-    auto top = a.removeFromTop (14);
+    auto top = a.removeFromTop (20);
     g.setFont (monoFont (11.0f));
     g.setColour (textDim);
     g.drawText (title, top, Justification::centredLeft);
@@ -334,25 +370,29 @@ void DrumVaultEditor::KitPanel::paint (Graphics& g)
     {
         g.setColour (accent2);
         g.setFont (uiFont (11.0f));
-        g.drawText (CharPointer_UTF8 ("\xe2\x97\x8f Playing"), top, Justification::centredRight);
+        g.drawText (CharPointer_UTF8 ("\xe2\x97\x8f Selected"), top.withTrimmedLeft (44), Justification::centredLeft);
     }
 
     g.setColour (text);
     g.setFont (uiFont (14.0f, true));
-    g.drawText (name, a.removeFromTop (26).withTrimmedRight (126), Justification::centredLeft, true);
-    a.removeFromTop (4);
+    g.drawText (name, a.removeFromTop (22), Justification::centredLeft, true);
 
     g.setColour (status.startsWith ("Couldn't") ? Colour (0xffe06c6c) : textDim);
     g.setFont (uiFont (11.5f));
-    g.drawText (status, a.removeFromTop (18), Justification::centredLeft, true);
+    g.drawText (status, a.removeFromTop (16), Justification::centredLeft, true);
 }
 
 void DrumVaultEditor::KitPanel::resized()
 {
-    auto a = getLocalBounds().reduced (12, 10).withTrimmedTop (15).removeFromTop (26);
-    openButton.setBounds (a.removeFromRight (56));
-    a.removeFromRight (6);
-    loadButton.setBounds (a.removeFromRight (56));
+    auto a = getLocalBounds().reduced (12, 10);
+    typeButton.setBounds (a.removeFromTop (20).removeFromRight (100));
+    auto row = a.removeFromBottom (26);
+    const int w = (row.getWidth() - 12) / 3;
+    loadButton.setBounds (row.removeFromLeft (w));
+    row.removeFromLeft (6);
+    openButton.setBounds (row.removeFromLeft (w));
+    row.removeFromLeft (6);
+    saveButton.setBounds (row);
 }
 
 DrumVaultEditor::LaneRow::LaneRow() { addAndMakeVisible (learnButton); }
@@ -374,7 +414,7 @@ void DrumVaultEditor::LaneRow::paint (Graphics& g)
 
     g.setColour (text);
     g.setFont (uiFont (13.0f));
-    g.drawText (dv::laneName (lane), a.removeFromLeft (48), Justification::centredLeft);
+    g.drawFittedText (laneText, a.removeFromLeft (74), Justification::centredLeft, 1, 0.85f);
 
     a.removeFromRight (66);
     g.setColour (learning ? accent2 : textDim);
@@ -394,7 +434,12 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
     setLookAndFeel (&lnf);
 
     auditionButton.setClickingTogglesState (true);
-    auditionButton.onClick = [this] { proc.auditioning = auditionButton.getToggleState(); refreshAll(); };
+    auditionButton.onClick = [this]
+    {
+        proc.auditioning = auditionButton.getToggleState();
+        grid.followPlayhead = true;
+        refreshAll();
+    };
     addAndMakeVisible (auditionButton);
 
     updateButton.onClick = [this]
@@ -415,6 +460,8 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
         k.onSelect = [this, i] { proc.selectKit (i); };
         k.loadButton.onClick = [this, i] { showLoadMenu (i); };
         k.openButton.onClick = [this, i] { openPluginWindow (i); };
+        k.saveButton.onClick = [this, i] { askToSaveKit (i); };
+        k.typeButton.onClick = [this, i] { showTypeMenu (i); };
         addAndMakeVisible (k);
     }
 
@@ -438,6 +485,24 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
     grooveList.setRowHeight (34);
     grooveList.setColour (ListBox::outlineColourId, Colours::transparentBlack);
     addAndMakeVisible (grooveList);
+
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& b = pageButtons[(size_t) i];
+        b.setButtonText ("Bar " + String (i + 1));
+        b.setClickingTogglesState (true);
+        b.setRadioGroupId (1002);
+        b.onClick = [this, i]
+        {
+            if (pageButtons[(size_t) i].getToggleState())
+            {
+                grid.page = i;
+                grid.followPlayhead = false; // you chose a bar; stop jumping with the playhead
+                grid.repaint();
+            }
+        };
+        addChildComponent (b);
+    }
 
     variationButton.onClick = [this] { proc.newVariation(); };
     resetButton.onClick = [this] { proc.resetGroove(); };
@@ -484,8 +549,10 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
     fillAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.params, "fillEvery", fillBox);
 
     const dv::Section sections[] = { dv::Section::Explore, dv::Section::IntoCombat, dv::Section::CombatLoop, dv::Section::OutOfCombat };
-    const char* descs[] = { "Sparse low hits, room to breathe", "Rising roll, lands on the downbeat",
-                            "Full groove, seamless loop", "Final hit, decays to silence" };
+    const char* descs[] = { "Your groove, quiet and sparse",
+                            "Climbs, builds, then lands on bar 1 of combat",
+                            "Your groove at Heavy or above, with fills",
+                            "Final hit, then the groove winds down to nothing" };
     const std::vector<std::vector<float>> shapes = {
         { .2f, 0, 0, .1f, 0, 0, .2f, 0, 0, .1f, 0, 0, .2f, 0, .1f, 0 },
         { .1f, .1f, .2f, .2f, .2f, .3f, .3f, .3f, .4f, .4f, .5f, .5f, .6f, .7f, .8f, 1 },
@@ -514,6 +581,7 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
             }
         };
         t.makeFile = [this, sec] { return proc.writeMidiFile (sec); };
+        t.onLengthChange = [this, sec] (int d) { proc.changeSectionBars (sec, d); };
         addAndMakeVisible (t);
     }
 
@@ -616,16 +684,17 @@ void DrumVaultEditor::paint (Graphics& g)
     g.setColour (accent.withAlpha (0.8f));
     g.setFont (uiFont (11.0f));
     g.drawText ("KITS", 16, 66, 200, 16, Justification::centredLeft);
-    g.drawText ("LANES", 16, 300, 200, 16, Justification::centredLeft);
+    g.drawText ("LANES", 16, 360, 200, 16, Justification::centredLeft);
     g.setColour (textDim);
     g.setFont (uiFont (12.0f));
-    g.drawFittedText ("Each lane plays one drum from the selected kit. Press Learn on a lane, then hit the drum on your keyboard. Click a lane to hear it.",
-                      16, 318, 238, 52, Justification::topLeft, 3);
+    g.drawFittedText ("The groove's parts. Choose which drum in your kit plays each one: press Learn, then hit that drum on your keyboard. Click a name to hear it.",
+                      16, 378, 238, 46, Justification::topLeft, 3);
 
     // Grooves header
     g.setColour (accent.withAlpha (0.8f));
     g.setFont (uiFont (11.0f));
-    g.drawText ("GROOVES  " + String ((int) dv::grooveLibrary().size()), 290, 66, 200, 16, Justification::centredLeft);
+    g.drawText (String ("GROOVES  ") + String (dv::styleName (proc.activeStyle())).toUpperCase() + "  " + String ((int) visibleGrooves.size()),
+                290, 66, 240, 16, Justification::centredLeft);
 
     auto panelArea = Rectangle<int> (534, 72, getWidth() - 534 - 20, 400).toFloat();
     g.setColour (panel);
@@ -674,11 +743,11 @@ void DrumVaultEditor::resized()
     updateButton.setBounds (getWidth() - 20 - 170 - 10 - 200, 11, 200, 34);
 
     for (int i = 0; i < DrumVaultProcessor::numSlots; ++i)
-        kitPanels[(size_t) i].setBounds (16, 88 + i * 92, 238, 82);
-    layerToggle.setBounds (14, 270, 238, 24);
+        kitPanels[(size_t) i].setBounds (16, 86 + i * 120, 238, 112);
+    layerToggle.setBounds (14, 328, 238, 24);
 
     for (int l = 0; l < dv::numLanes; ++l)
-        laneRows[(size_t) l].setBounds (16, 376 + l * 36, 238, 30);
+        laneRows[(size_t) l].setBounds (16, 430 + l * 36, 238, 30);
 
     grooveList.setBounds (290, 88, 230, 500);
 
@@ -693,6 +762,8 @@ void DrumVaultEditor::resized()
     }
 
     grid.setBounds (550, 212, ladderW, 200);
+    for (int i = 0; i < 4; ++i)
+        pageButtons[(size_t) i].setBounds (getWidth() - 20 - 16 - (4 - i) * 58, 124, 54, 22);
 
     humaniseSlider.setBounds (620, 428, 160, 20);
     swingSlider.setBounds (850, 428, 160, 20);
@@ -727,6 +798,8 @@ void DrumVaultEditor::refreshAll()
                                                           : String ("No drum plugin yet");
         k.status = status;
         k.openButton.setEnabled (proc.getSlotInstance (i) != nullptr);
+        k.saveButton.setEnabled (proc.getSlotInstance (i) != nullptr);
+        k.typeButton.setButtonText (String (dv::styleName (proc.getSlotStyle (i))) + String (CharPointer_UTF8 (" \xe2\x96\xbe")));
         k.repaint();
     }
 
@@ -738,14 +811,32 @@ void DrumVaultEditor::refreshAll()
         auto& row = laneRows[(size_t) l];
         const int note = proc.getLaneNote (proc.selectedKit, l);
         row.noteText = MidiMessage::getMidiNoteName (note, true, true, 3) + "  (" + String (note) + ")";
+        row.laneText = dv::laneName (proc.activeStyle(), l);
+        row.setTooltip (dv::laneHint (proc.activeStyle(), l));
         row.learning = learning == l;
         row.learnButton.setButtonText (row.learning ? "Cancel" : "Learn");
         row.repaint();
     }
 
+    visibleGrooves.clear();
+    const auto& lib = dv::grooveLibrary();
+    for (int i = 0; i < (int) lib.size(); ++i)
+        if (lib[(size_t) i].style == proc.activeStyle())
+            visibleGrooves.push_back (i);
+
     grooveList.updateContent();
-    grooveList.selectRow (proc.grooveIndex, true, true);
+    for (int r = 0; r < (int) visibleGrooves.size(); ++r)
+        if (visibleGrooves[(size_t) r] == proc.grooveIndex)
+            grooveList.selectRow (r, true, true);
     grooveList.repaint();
+
+    const int bars = proc.currentGroove().bars();
+    grid.page = jlimit (0, bars - 1, grid.page);
+    for (int i = 0; i < 4; ++i)
+    {
+        pageButtons[(size_t) i].setVisible (bars > 1 && i < bars);
+        pageButtons[(size_t) i].setToggleState (i == grid.page, dontSendNotification);
+    }
 
     const int level = (int) proc.params.getRawParameterValue ("level")->load();
     for (int i = 0; i < dv::numLevels; ++i)
@@ -759,8 +850,8 @@ void DrumVaultEditor::refreshAll()
     {
         auto& t = sectionTiles[(size_t) i];
         t.isSelected = proc.playingSection == sections[i];
-        const int bars = dv::sectionBars (sections[i], proc.getLoopBars());
-        t.badge = String (bars) + (bars == 1 ? " bar" : " bars");
+        const int sb = proc.getSectionBars (sections[i]);
+        t.badge = String (sb) + (sb == 1 ? " bar" : " bars");
         t.repaint();
     }
 
@@ -808,6 +899,18 @@ void DrumVaultEditor::timerCallback()
         refreshAll();
 
     const double b = proc.loopBeat.load();
+    if (b >= 0.0 && grid.followPlayhead && proc.playingSection == dv::Section::Groove)
+    {
+        const int bars = proc.currentGroove().bars();
+        const int page = ((int) (b / 4.0)) % jmax (1, bars);
+        if (page != grid.page)
+        {
+            grid.page = page;
+            for (int i = 0; i < 4; ++i)
+                pageButtons[(size_t) i].setToggleState (i == page, dontSendNotification);
+        }
+    }
+
     if (std::abs (b - lastBeatShown) > 0.05)
     {
         lastBeatShown = b;
@@ -817,14 +920,15 @@ void DrumVaultEditor::timerCallback()
 }
 
 //==============================================================================
-int DrumVaultEditor::getNumRows() { return (int) dv::grooveLibrary().size(); }
+int DrumVaultEditor::getNumRows() { return (int) visibleGrooves.size(); }
 
 void DrumVaultEditor::paintListBoxItem (int row, Graphics& g, int w, int h, bool isSel)
 {
     using namespace dvui;
     const auto& lib = dv::grooveLibrary();
-    if (! isPositiveAndBelow (row, (int) lib.size()))
+    if (! isPositiveAndBelow (row, (int) visibleGrooves.size()))
         return;
+    row = visibleGrooves[(size_t) row];
 
     auto r = Rectangle<float> (0.0f, 2.0f, (float) w - 6.0f, (float) h - 4.0f);
     g.setColour (isSel ? selected : panel);
@@ -842,8 +946,15 @@ void DrumVaultEditor::paintListBoxItem (int row, Graphics& g, int w, int h, bool
 
 void DrumVaultEditor::selectedRowsChanged (int lastRowSelected)
 {
-    if (lastRowSelected >= 0 && lastRowSelected != proc.grooveIndex)
-        proc.setGrooveIndex (lastRowSelected);
+    if (! isPositiveAndBelow (lastRowSelected, (int) visibleGrooves.size()))
+        return;
+    const int index = visibleGrooves[(size_t) lastRowSelected];
+    if (index != proc.grooveIndex)
+    {
+        grid.page = 0;
+        grid.followPlayhead = true;
+        proc.setGrooveIndex (index);
+    }
 }
 
 //==============================================================================
@@ -945,7 +1056,29 @@ void DrumVaultEditor::openPluginWindow (int slot)
 
 void DrumVaultEditor::closePluginWindow (int slot)
 {
-    pluginWindows[(size_t) slot].reset();
+    if (pluginWindows[(size_t) slot] != nullptr)
+    {
+        dvLog ("Closing plugin window for kit " + String (slot + 1));
+        pluginWindows[(size_t) slot].reset();
+        dvLog ("... closed");
+    }
+}
+
+void DrumVaultEditor::showTypeMenu (int slot)
+{
+    PopupMenu m;
+    m.addSectionHeader ("What kind of kit is this?");
+    m.addItem (1, "Orchestral / combat  (big drums, toms, snares, metal...)", true, proc.getSlotStyle (slot) == dv::Style::Orchestral);
+    m.addItem (2, "Drum kit  (kick, snare, hi-hat, crash, toms)", true, proc.getSlotStyle (slot) == dv::Style::DrumKit);
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&kitPanels[(size_t) slot].typeButton),
+        [this, slot] (int r)
+        {
+            if (r == 1 || r == 2)
+            {
+                proc.selectKit (slot);
+                proc.setSlotStyle (slot, r == 2 ? dv::Style::DrumKit : dv::Style::Orchestral);
+            }
+        });
 }
 
 void DrumVaultEditor::openScanWindow()

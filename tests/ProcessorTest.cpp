@@ -31,6 +31,30 @@ int main()
         check (inside && grows, g.name + ": in the bar, busier at each level");
     }
 
+    // Every groove is whole bars, all lanes the same length.
+    for (auto& g : dv::grooveLibrary())
+    {
+        bool ok = g.lanes[0].length() % dv::stepsPerBar == 0;
+        for (auto& l : g.lanes) ok = ok && l.length() == g.lanes[0].length() && l.containsOnly (".xX");
+        check (ok, g.name + String (" is ") + String (g.bars()) + " bar(s), lanes line up");
+    }
+
+    // Sections at different lengths, both kit types.
+    for (auto style : { dv::Style::Orchestral, dv::Style::DrumKit })
+    {
+        const auto& g = dv::grooveLibrary()[(size_t) dv::firstGrooveOfStyle (style)];
+        for (int bars : { 1, 2, 4, 8 })
+        {
+            dv::PlayOptions o; o.level = 3;
+            auto into = dv::renderSection (dv::Section::IntoCombat, g, o, bars);
+            auto out = dv::renderSection (dv::Section::OutOfCombat, g, o, bars);
+            const bool lands = ! into.empty() && std::abs (into.back().beat - bars * 4.0) < 0.001;
+            bool fits = ! out.empty();
+            for (auto& h : out) fits = fits && h.beat < bars * 4.0;
+            check (lands && fits, String (dv::styleName (style)) + ": into/out of combat at " + String (bars) + " bars");
+        }
+    }
+
     // MIDI export for each section.
     for (auto s : { dv::Section::Groove, dv::Section::Explore, dv::Section::IntoCombat, dv::Section::CombatLoop, dv::Section::OutOfCombat })
     {
