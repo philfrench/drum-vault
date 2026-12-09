@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "AUList.h"
 
 using namespace juce;
 
@@ -64,6 +65,10 @@ void DrumVaultProcessor::saveKnownPlugins()
 
 Array<PluginDescription> DrumVaultProcessor::getInstrumentPlugins() const
 {
+   #if JUCE_MAC
+    return listInstrumentAudioUnits(); // instant, no scanning needed
+   #endif
+
     Array<PluginDescription> out;
     for (auto& d : knownPlugins.getTypes())
         if (d.isInstrument && d.name != "Drum Vault")

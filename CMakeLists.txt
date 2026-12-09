@@ -54,7 +54,8 @@ target_sources(DrumVault PRIVATE
     Source/Grooves.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/Updater.cpp)
+    Source/Updater.cpp
+    Source/AUList.cpp)
 
 target_compile_definitions(DrumVault PUBLIC
     DV_BUILD_NUMBER=${DV_BUILD_NUMBER}
@@ -78,7 +79,7 @@ target_link_libraries(DrumVault
 option(DV_TESTS "Build the Drum Vault checks" OFF)
 if(DV_TESTS)
     juce_add_console_app(DrumVaultTests PRODUCT_NAME "DrumVaultTests")
-    target_sources(DrumVaultTests PRIVATE tests/ProcessorTest.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Updater.cpp)
+    target_sources(DrumVaultTests PRIVATE tests/ProcessorTest.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Updater.cpp Source/AUList.cpp)
     target_compile_definitions(DrumVaultTests PRIVATE DV_BUILD_NUMBER=${DV_BUILD_NUMBER} JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries(DrumVaultTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
 endif()

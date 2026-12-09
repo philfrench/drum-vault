@@ -15,10 +15,7 @@ Drum Vault - installing on your Mac
 
 First time using it
 -------------------
-- Press Load on Kit A, choose "Scan for plugins...", then "Options > Scan for new
-  or updated AudioUnit plug-ins". This finds Superior Drummer 3, Kontakt and the rest.
-  You only need to do this once (and again when you install new plugins).
-- Press Load again and pick your drum plugin. Press Open to choose the kit inside it.
+- Press Load > Load a drum plugin and pick yours (the list comes straight from your Mac, no scan needed). Press Open to choose the kit inside it.
 - Lanes: press Learn on a lane, then hit the drum you want on your keyboard.
 - Press Audition (or play in Logic) to hear the groove. Drag anything orange into
   a Logic track to print it as MIDI.

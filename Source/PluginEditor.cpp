@@ -863,13 +863,15 @@ void DrumVaultEditor::showLoadMenu (int slot)
     m.addSeparator();
     PopupMenu plugins;
     if (instruments.isEmpty())
-        plugins.addItem (-1, "No drum plugins found yet - scan first", false);
+        plugins.addItem (-1, "No instrument plugins found", false);
     else
         KnownPluginList::addToMenu (plugins, instruments, KnownPluginList::sortByManufacturer,
                                     proc.getSlotInstance (slot) ? proc.getSlotInstance (slot)->getPluginDescription().createIdentifierString() : String());
     m.addSubMenu ("Load a drum plugin", plugins);
     m.addItem (900003, "Save this kit...", proc.getSlotInstance (slot) != nullptr);
-    m.addItem (900001, "Scan for plugins...");
+   #if ! JUCE_MAC
+    m.addItem (900001, "Scan for plugins...");   // on a Mac the list above is read straight from macOS
+   #endif
     if (proc.getSlotInstance (slot) != nullptr)
         m.addItem (900002, "Remove from this slot");
 
