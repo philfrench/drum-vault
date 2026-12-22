@@ -31,10 +31,11 @@ public:
                            juce::Slider::SliderStyle, juce::Slider&) override;
     juce::Font getTextButtonFont (juce::TextButton&, int h) override;
     juce::Font getComboBoxFont (juce::ComboBox&) override;
+    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
 };
 
 // A tile you can click, or drag straight into Logic as a MIDI file.
-class DragTile : public juce::Component
+class DragTile : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     std::function<juce::File()> makeFile;
@@ -141,9 +142,9 @@ private:
     {
         int index = 0;
         juce::String name, info;
-        bool isSelected = false, muted = false, loaded = false;
+        bool isSelected = false, muted = false, loaded = false, missing = false;
         std::function<void()> onSelect;
-        juce::TextButton muteButton { "M" };
+        juce::TextButton muteButton { "M" }, removeButton { "x" };
         LayerRow();
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -152,7 +153,7 @@ private:
     std::array<LayerRow, DrumVaultProcessor::maxLayers> layerRows;
     juce::TextButton addLayerButton { "+ Add layer" };
     juce::TextButton loadButton { "Load" }, openButton { "Open" }, saveButton { "Save" },
-                     typeButton, partButton, removeButton { "Remove" };
+                     typeButton, partButton;
 
     // Lanes
     struct LaneRow : public juce::Component, public juce::SettableTooltipClient
@@ -196,6 +197,7 @@ private:
 
     double lastBeatShown = -2.0;
     bool showingMidi = false;
+    bool fillingList = false;     // the list is being redrawn, not clicked
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumVaultEditor)
 };

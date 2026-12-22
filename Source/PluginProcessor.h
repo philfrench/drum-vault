@@ -32,6 +32,15 @@ struct Layer
     bool grooveEdited = false;
     juce::AudioBuffer<float> scratch;
     juce::MidiBuffer midi, chunkMidi;
+
+    // The plugin this layer is meant to have but hasn't got yet: still loading, or it couldn't load.
+    // It's saved with the project in place of the instance, so a kit is never forgotten.
+    int loadId = 0;            // 0 = nothing on its way
+    bool wanted = false;
+    juce::PluginDescription wantedDescription;
+    juce::MemoryBlock wantedState;
+
+    Layer() { midi.ensureSize (4096); chunkMidi.ensureSize (4096); }
 };
 
 class DrumVaultProcessor : public juce::AudioProcessor,
@@ -49,6 +58,7 @@ public:
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void setNonRealtime (bool isNonRealtime) noexcept override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -92,6 +102,8 @@ public:
 
     void loadPluginIntoLayer (int layer, const juce::PluginDescription& desc, const juce::MemoryBlock& stateToRestore = {});
     void clearLayer (int layer);
+    bool canRetryLoad (int layer) const { const auto& l = layers[(size_t) layer]; return l.wanted && l.loadId == 0; }
+    void retryLoad (int layer);
     juce::AudioPluginInstance* getLayerInstance (int layer) const;
     juce::String getLayerName (int layer) const;
     juce::String getLayerStatus (int layer) const { return layerStatus[(size_t) layer]; }
@@ -155,6 +167,11 @@ private:
     void rebuildSequence();
     void processHostedPlugins (juce::AudioBuffer<float>& out, int numSamples);
     void prepareLayer (Layer& l);
+    int requestLoad (int layer, const juce::PluginDescription& desc, const juce::MemoryBlock& state);
+    void startLoad (int loadId);
+    void finishLoad (int loadId, std::unique_ptr<juce::AudioPluginInstance> inst, const juce::String& error);
+    int layerForLoad (int loadId) const;
+    void askForState (const Layer& l, juce::MemoryBlock& state);
     int noteFor (int layer, const dv::Hit& h, bool fromMainGroove) const;
     std::vector<dv::Hit> renderLayer (int layer, dv::Section s, const dv::PlayOptions& o, int bars) const;
 
@@ -178,14 +195,18 @@ private:
 
     struct SeqHit { double beat; int layer; int note; float velocity; };
     struct Sequence { std::vector<SeqHit> hits; double lengthBeats = 4.0; };
-    std::shared_ptr<const Sequence> sequence;
+    std::shared_ptr<const Sequence> sequence;                 // newest (message thread writes)
+    std::shared_ptr<const Sequence> playingSequence;          // what the audio thread is using
+    std::vector<std::shared_ptr<const Sequence>> retired;     // freed on the message thread, never the audio one
     juce::SpinLock sequenceLock;
+
+    int nextLoadId = 1;
+    int askingForState = 0;    // > 0 while a hosted plugin is busy giving us its settings
 
     // Audio-thread state
     double sampleRateHz = 44100.0;
     int hostedBlockSize = 512;
     double auditionBeat = 0.0;
-    std::atomic<bool> clearPendingOffs { false };
     bool wasRunning = false;
     struct PendingOff { int layer, note; double samplesLeft; };
     std::array<PendingOff, 512> pendingOffs {};
