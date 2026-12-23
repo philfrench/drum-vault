@@ -127,28 +127,50 @@ void DrumVaultProcessor::prepareLayer (Layer& l)
         return;
     l.instance->setRateAndBufferSizeDetails (sampleRateHz, hostedBlockSize);
     l.instance->prepareToPlay (sampleRateHz, hostedBlockSize);
-    l.scratch.setSize (jmax (2, l.instance->getTotalNumInputChannels(), l.instance->getTotalNumOutputChannels()), hostedBlockSize);
+
+    AudioBuffer<float> scratch (jmax (2, l.instance->getTotalNumInputChannels(), l.instance->getTotalNumOutputChannels()), hostedBlockSize);
+    const SpinLock::ScopedLockType al (audioLock);
+    std::swap (l.scratch, scratch);
 }
 
 void DrumVaultProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    sampleRateHz = sampleRate;
-    hostedBlockSize = jmax (64, samplesPerBlock);
-    numPendingOffs = 0;
     dvLog ("prepareToPlay " + String (sampleRate) + " Hz, block " + String (samplesPerBlock));
 
+    // Audio can still be running when the settings change. Pause the kits first, so nothing is
+    // played through a plugin or a buffer that's half way through changing.
+    const ScopedLock il (instanceLock);
+    {
+        const SpinLock::ScopedLockType al (audioLock);
+        sampleRateHz = sampleRate;
+        hostedBlockSize = jmax (64, samplesPerBlock);
+        numPendingOffs = 0;
+        for (auto& l : layers) l.paused = true;
+    }
+    for (auto& l : layers)
+        prepareLayer (l);
+
+    const SpinLock::ScopedLockType al (audioLock);
+    for (auto& l : layers) l.paused = false;
+}
+
+void DrumVaultProcessor::setNonRealtime (bool offline) noexcept
+{
+    // Bouncing: sample players need to know, so they wait for their samples instead of dropping them.
+    AudioProcessor::setNonRealtime (offline);
     const ScopedLock il (instanceLock);
     for (auto& l : layers)
-    {
-        prepareLayer (l);
-        l.midi.ensureSize (4096);
-        l.chunkMidi.ensureSize (4096);
-    }
+        if (l.instance != nullptr)
+            l.instance->setNonRealtime (offline);
 }
 
 void DrumVaultProcessor::releaseResources()
 {
     const ScopedLock il (instanceLock);
+    {
+        const SpinLock::ScopedLockType al (audioLock);
+        for (auto& l : layers) l.paused = true;      // until the next prepareToPlay
+    }
     for (auto& l : layers)
         if (l.instance != nullptr)
             l.instance->releaseResources();
@@ -375,7 +397,16 @@ void DrumVaultProcessor::removeLayer (int index)
         numLayers--;
         if (index == 0)
             layers[0].followMain = false;  // the new first layer is the main one
-        clearPendingOffs = true;
+
+        // Notes still sounding on the other layers keep their note-offs (their layer may have moved up).
+        for (int i = 0; i < numPendingOffs;)
+        {
+            auto& o = pendingOffs[(size_t) i];
+            if (o.layer == index) { o = pendingOffs[(size_t) --numPendingOffs]; continue; }
+            if (o.layer > index) --o.layer;
+            ++i;
+        }
+        selectedLayer = jlimit (0, numLayers - 1, selectedLayer);
     }
     old.reset();
     dvLog ("Removed layer " + String (index + 1));
@@ -478,8 +509,13 @@ void DrumVaultProcessor::rebuildSequence()
 
     std::sort (seq->hits.begin(), seq->hits.end(), [] (const SeqHit& a, const SeqHit& b) { return a.beat < b.beat; });
 
-    const SpinLock::ScopedLockType sl (sequenceLock);
-    sequence = std::move (seq);
+    {
+        const SpinLock::ScopedLockType sl (sequenceLock);
+        retired.push_back (std::move (sequence));
+        sequence = std::move (seq);
+    }
+    // Anything only we still hold can go now.
+    retired.erase (std::remove_if (retired.begin(), retired.end(), [] (auto& r) { return r == nullptr || r.use_count() == 1; }), retired.end());
 }
 
 //==============================================================================
@@ -502,70 +538,158 @@ AudioPluginInstance* DrumVaultProcessor::getLayerInstance (int i) const { return
 String DrumVaultProcessor::getLayerName (int i) const
 {
     const auto& l = layers[(size_t) i];
-    if (l.instance == nullptr) return "Empty";
-    return l.kitName.isNotEmpty() ? l.kitName : l.description.name;
+    if (l.instance == nullptr && ! l.wanted) return "Empty";
+    if (l.kitName.isNotEmpty()) return l.kitName;
+    return l.wanted ? l.wantedDescription.name : l.description.name;
 }
 
 void DrumVaultProcessor::loadPluginIntoLayer (int index, const PluginDescription& desc, const MemoryBlock& stateToRestore)
 {
+    startLoad (requestLoad (index, desc, stateToRestore));
+}
+
+// Loading takes a moment (seconds, for big sample players), and anything can happen meanwhile: the
+// project is saved, layers move, another plugin is picked. So each load has a ticket that lives in
+// its layer. A finished plugin goes to whichever layer holds its ticket, or nowhere.
+int DrumVaultProcessor::requestLoad (int index, const PluginDescription& desc, const MemoryBlock& state)
+{
+    auto& l = layers[(size_t) index];
+    l.loadId = nextLoadId++;
+    l.wanted = true;
+    l.wantedDescription = desc;
+    l.wantedState = state;
     layerStatus[(size_t) index] = "Loading " + desc.name + "...";
+    return l.loadId;
+}
+
+int DrumVaultProcessor::layerForLoad (int loadId) const
+{
+    for (int i = 0; i < numLayers; ++i)
+        if (loadId != 0 && layers[(size_t) i].loadId == loadId)
+            return i;
+    return -1;
+}
+
+void DrumVaultProcessor::startLoad (int loadId)
+{
+    const int index = layerForLoad (loadId);
+    if (index < 0)
+        return;
+
+    const auto desc = layers[(size_t) index].wantedDescription;
     dvLog ("Loading " + desc.name + " (" + desc.fileOrIdentifier + ") into layer " + String (index + 1));
     sendChangeMessage();
 
     WeakReference<DrumVaultProcessor> weakThis (this);
-
     formatManager.createPluginInstanceAsync (desc, sampleRateHz, hostedBlockSize,
-        [weakThis, index, desc, stateToRestore] (std::unique_ptr<AudioPluginInstance> inst, const String& error)
+        [weakThis, loadId] (std::unique_ptr<AudioPluginInstance> inst, const String& error)
         {
-            auto* self = weakThis.get();
-            if (self == nullptr || index >= self->numLayers)
-                return;
-
-            if (inst == nullptr)
-            {
-                self->layerStatus[(size_t) index] = "Couldn't load: " + error;
-                dvLog ("Load failed: " + error);
-                self->sendChangeMessage();
-                return;
-            }
-
-            inst->enableAllBuses();
-            inst->setRateAndBufferSizeDetails (self->sampleRateHz, self->hostedBlockSize);
-            inst->prepareToPlay (self->sampleRateHz, self->hostedBlockSize);
-
-            if (stateToRestore.getSize() > 0)
-            {
-                dvLog ("Restoring " + desc.name + " settings (" + String ((int) stateToRestore.getSize()) + " bytes)");
-                inst->setStateInformation (stateToRestore.getData(), (int) stateToRestore.getSize());
-            }
-
-            if (self->onLayerAboutToChange)
-                self->onLayerAboutToChange (index);
-
-            const int channels = jmax (2, inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels());
-            AudioBuffer<float> scratch (channels, self->hostedBlockSize);
-            std::unique_ptr<AudioPluginInstance> old;
-            {
-                const ScopedLock il (self->instanceLock);
-                const SpinLock::ScopedLockType al (self->audioLock);
-                auto& l = self->layers[(size_t) index];
-                old = std::move (l.instance);
-                l.scratch = std::move (scratch);
-                l.instance = std::move (inst);
-                l.description = desc;
-            }
-
-            if (old != nullptr)
-            {
-                old->releaseResources();
-                old.reset();
-            }
-
-            self->layerStatus[(size_t) index] = {};
-            dvLog ("Loaded " + desc.name + " with " + String (channels) + " channels");
-            self->rebuildSequence();
-            self->sendChangeMessage();
+            if (auto* self = weakThis.get())
+                self->finishLoad (loadId, std::move (inst), error);
         });
+}
+
+void DrumVaultProcessor::finishLoad (int loadId, std::unique_ptr<AudioPluginInstance> inst, const String& error)
+{
+    if (askingForState > 0)
+    {
+        // A plugin is in the middle of handing over its settings: don't change the stack under it.
+        auto held = std::make_shared<std::unique_ptr<AudioPluginInstance>> (std::move (inst));
+        Timer::callAfterDelay (20, [weakThis = WeakReference<DrumVaultProcessor> (this), loadId, held, error]
+        {
+            if (auto* self = weakThis.get())
+                self->finishLoad (loadId, std::move (*held), error);
+        });
+        return;
+    }
+
+    int index = layerForLoad (loadId);
+    if (index < 0)
+    {
+        dvLog ("A plugin finished loading but isn't wanted any more; closing it");
+        return;
+    }
+
+    const auto desc = layers[(size_t) index].wantedDescription;
+
+    if (inst == nullptr)
+    {
+        auto& l = layers[(size_t) index];
+        l.loadId = 0;
+        if (l.instance != nullptr)      // what was there before is still there, so carry on with it
+        {
+            l.wanted = false;
+            l.wantedState.reset();
+        }
+        layerStatus[(size_t) index] = "Couldn't load " + desc.name + ": " + error;
+        dvLog ("Load failed: " + error);
+        sendChangeMessage();
+        return;
+    }
+
+    inst->enableAllBuses();
+    inst->setNonRealtime (isNonRealtime());
+    inst->setRateAndBufferSizeDetails (sampleRateHz, hostedBlockSize);
+    inst->prepareToPlay (sampleRateHz, hostedBlockSize);
+
+    const auto state = layers[(size_t) index].wantedState;
+    if (state.getSize() > 0)
+    {
+        dvLog ("Restoring " + desc.name + " settings (" + String ((int) state.getSize()) + " bytes)");
+        inst->setStateInformation (state.getData(), (int) state.getSize());
+    }
+
+    index = layerForLoad (loadId);      // restoring can take a while too
+    if (index < 0)
+        return;
+
+    if (onLayerAboutToChange)
+        onLayerAboutToChange (index);
+
+    const int channels = jmax (2, inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels());
+    AudioBuffer<float> scratch (channels, hostedBlockSize);
+    std::unique_ptr<AudioPluginInstance> old;
+    {
+        const ScopedLock il (instanceLock);
+        const SpinLock::ScopedLockType al (audioLock);
+        auto& l = layers[(size_t) index];
+        old = std::move (l.instance);
+        std::swap (l.scratch, scratch);
+        l.instance = std::move (inst);
+        l.paused = false;
+        l.description = desc;
+        l.loadId = 0;
+        l.wanted = false;
+    }
+    layers[(size_t) index].wantedState.reset();
+
+    if (old != nullptr)
+    {
+        old->releaseResources();
+        old.reset();
+    }
+
+    layerStatus[(size_t) index] = {};
+    dvLog ("Loaded " + desc.name + " with " + String (channels) + " channels");
+    rebuildSequence();
+    sendChangeMessage();
+}
+
+void DrumVaultProcessor::retryLoad (int index)
+{
+    if (! canRetryLoad (index))
+        return;
+    const auto& l = layers[(size_t) index];
+    const auto desc = l.wantedDescription;
+    const auto state = l.wantedState;
+    loadPluginIntoLayer (index, desc, state);
+}
+
+// Call with instanceLock held.
+void DrumVaultProcessor::askForState (const Layer& l, MemoryBlock& state)
+{
+    const ScopedValueSetter<int> busy (askingForState, askingForState + 1);
+    l.instance->getStateInformation (state);
 }
 
 void DrumVaultProcessor::clearLayer (int i)
@@ -578,8 +702,13 @@ void DrumVaultProcessor::clearLayer (int i)
         const ScopedLock il (instanceLock);
         const SpinLock::ScopedLockType al (audioLock);
         old = std::move (layers[(size_t) i].instance);
-        layers[(size_t) i].description = {};
-        layers[(size_t) i].kitName = {};
+        auto& l = layers[(size_t) i];
+        l.description = {};
+        l.kitName = {};
+        l.loadId = 0;           // cancels a load that's on its way
+        l.wanted = false;
+        l.wantedState.reset();
+        layerStatus[(size_t) i] = {};
     }
     old.reset();
     dvLog ("Cleared layer " + String (i + 1));
@@ -626,7 +755,7 @@ bool DrumVaultProcessor::saveKit (int i, const String& name)
 
         dvLog ("Saving kit '" + name + "': asking " + l.description.name + " for its settings");
         MemoryBlock state;
-        l.instance->getStateInformation (state);
+        askForState (l, state);
         kit->createNewChildElement ("PluginState")->addTextElement (state.toBase64Encoding());
     }
 
@@ -676,7 +805,7 @@ void DrumVaultProcessor::processHostedPlugins (AudioBuffer<float>& out, int numS
     for (int i = 0; i < numLayers; ++i)
     {
         auto& l = layers[(size_t) i];
-        if (l.instance == nullptr)
+        if (l.instance == nullptr || l.paused)
         {
             l.midi.clear();
             continue;
@@ -712,16 +841,15 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     buffer.clear();
     const int numSamples = buffer.getNumSamples();
 
-    // Never wait: if the stack is being changed right now, skip this block.
-    const SpinLock::ScopedTryLockType al (audioLock);
-    if (! al.isLocked())
+    // Never wait: if the stack is being changed right now, skip this block. (A bounce isn't in a
+    // hurry, so there it waits and nothing goes missing from the file.)
+    if (isNonRealtime()) audioLock.enter();
+    else if (! audioLock.tryEnter())
     {
         midiMessages.clear();
         return;
     }
-
-    if (clearPendingOffs.exchange (false))
-        numPendingOffs = 0;
+    struct Unlock { SpinLock& l; ~Unlock() { l.exit(); } } unlock { audioLock };
 
     double bpm = hostBpm.load();
     bool playing = false;
@@ -804,11 +932,12 @@ void DrumVaultProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
 
     if (running)
     {
-        std::shared_ptr<const Sequence> seq;
         {
-            const SpinLock::ScopedLockType sl (sequenceLock);
-            seq = sequence;
+            const SpinLock::ScopedTryLockType sl (sequenceLock);
+            if (sl.isLocked())
+                playingSequence = sequence;     // (the old one is freed on the message thread)
         }
+        const auto* seq = playingSequence.get();
 
         if (seq != nullptr && seq->lengthBeats > 0.0)
         {
@@ -966,12 +1095,18 @@ void DrumVaultProcessor::getStateInformation (MemoryBlock& destData)
         if (l.grooveEdited)
             writeGroove (*x, l.edited);
 
-        if (l.instance != nullptr)
+        if (l.wanted)
+        {
+            // Still loading, or it couldn't load today: save what it should be.
+            x->addChildElement (l.wantedDescription.createXml().release());
+            x->createNewChildElement ("PluginState")->addTextElement (l.wantedState.toBase64Encoding());
+        }
+        else if (l.instance != nullptr)
         {
             x->addChildElement (l.description.createXml().release());
             MemoryBlock state;
             dvLog ("Saving project: asking " + l.description.name + " for its settings");
-            l.instance->getStateInformation (state);
+            askForState (l, state);
             dvLog ("... got " + String ((int) state.getSize()) + " bytes");
             x->createNewChildElement ("PluginState")->addTextElement (state.toBase64Encoding());
         }
@@ -1013,9 +1148,10 @@ void DrumVaultProcessor::setStateInformation (const void* data, int sizeInBytes)
                 l = Layer();
             }
             numLayers = 1;
-            clearPendingOffs = true;
+            numPendingOffs = 0;
         }
     }
+    for (auto& st : layerStatus) st = {};
     midiCache.clear();
 
     // Older versions saved "Slot"s and a single groove index; newer ones save "Layer"s.
@@ -1027,6 +1163,7 @@ void DrumVaultProcessor::setStateInformation (const void* data, int sizeInBytes)
             continue;
 
         const int i = count++;
+        numLayers = count;
         auto& l = layers[(size_t) i];
         l.style = (dv::Style) jlimit (0, dv::numStyles - 1, x->getIntAttribute ("style", 0));
         l.kitName = x->getStringAttribute ("kitName");
@@ -1055,10 +1192,11 @@ void DrumVaultProcessor::setStateInformation (const void* data, int sizeInBytes)
                 if (auto* st = x->getChildByName ("PluginState"))
                     state.fromBase64Encoding (st->getAllSubText());
 
-                MessageManager::callAsync ([weakThis = WeakReference<DrumVaultProcessor> (this), i, desc, state]
+                const int loadId = requestLoad (i, desc, state);
+                MessageManager::callAsync ([weakThis = WeakReference<DrumVaultProcessor> (this), loadId]
                 {
                     if (auto* self = weakThis.get())
-                        self->loadPluginIntoLayer (i, desc, state);
+                        self->startLoad (loadId);
                 });
             }
         }

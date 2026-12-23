@@ -15,7 +15,7 @@ void neonOutline (Graphics& g, Rectangle<float> r, float radius, Colour c, float
     for (int i = 3; i >= 1; --i)
     {
         g.setColour (c.withAlpha (0.07f * (float) i * strength));
-        g.drawRoundedRectangle (r.reduced (3.0f - (float) i), radius, 2.5f);
+        g.drawRoundedRectangle (r.reduced (3.2f - 0.5f * (float) i), radius, 2.0f);
     }
     g.setColour (c.withAlpha (jmin (1.0f, 0.9f * strength)));
     g.drawRoundedRectangle (r.reduced (3.0f), radius, 1.2f);
@@ -85,7 +85,7 @@ void LookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, b
     g.setColour (on ? accent.withAlpha (0.12f) : (down ? selected : (over ? Colour (0xff23234a) : raised)));
     g.fillRoundedRectangle (r.reduced (2.0f), 6.0f);
     if (on || over)
-        neonOutline (g, r.expanded (1.0f), 6.0f, on ? accent : accent.withAlpha (0.5f), on ? 1.0f : 0.5f);
+        neonOutline (g, r, 6.0f, on ? accent : accent.withAlpha (0.5f), on ? 1.0f : 0.5f);
     else
     {
         g.setColour (line);
@@ -96,6 +96,22 @@ void LookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, b
 Font LookAndFeel::getComboBoxFont (ComboBox&)
 {
     return uiFont (13.0f);
+}
+
+void LookAndFeel::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox& box)
+{
+    auto r = Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (2.0f);
+    g.setColour (raised);
+    g.fillRoundedRectangle (r, 6.0f);
+    g.setColour (box.isMouseOver (true) ? accent.withAlpha (0.6f) : line);
+    g.drawRoundedRectangle (r, 6.0f, 1.0f);
+    Path a;
+    const float x = (float) w - 16.0f, y = (float) h * 0.5f;
+    a.startNewSubPath (x - 4.0f, y - 2.0f);
+    a.lineTo (x, y + 2.0f);
+    a.lineTo (x + 4.0f, y - 2.0f);
+    g.setColour (textDim);
+    g.strokePath (a, PathStrokeType (1.5f));
 }
 
 Font LookAndFeel::getTextButtonFont (TextButton&, int h)
@@ -157,7 +173,7 @@ void DragTile::paint (Graphics& g)
     g.setColour (isSelected ? selected : panel);
     g.fillRoundedRectangle (r.reduced (2.0f), 10.0f);
     if (isSelected)
-        neonOutline (g, r.expanded (0.5f), 10.0f, accent);
+        neonOutline (g, r, 10.0f, accent);
     else
     {
         g.setColour (line);
@@ -410,6 +426,8 @@ DrumVaultEditor::LayerRow::LayerRow()
     addAndMakeVisible (muteButton);
     muteButton.setClickingTogglesState (true);
     muteButton.setTooltip ("Mute this layer");
+    addAndMakeVisible (removeButton);
+    removeButton.setTooltip ("Take this layer out of the stack");
 }
 
 void DrumVaultEditor::LayerRow::paint (Graphics& g)
@@ -419,15 +437,15 @@ void DrumVaultEditor::LayerRow::paint (Graphics& g)
     g.setColour (isSelected ? selected : panel);
     g.fillRoundedRectangle (r.reduced (2.0f), 8.0f);
     if (isSelected)
-        neonOutline (g, r.expanded (0.5f), 8.0f, accent);
+        neonOutline (g, r, 8.0f, accent);
 
     auto a = getLocalBounds().reduced (10, 0);
     g.setColour (isSelected ? accent : textFaint);
     g.setFont (monoFont (11.0f));
     g.drawText (String (index + 1), a.removeFromLeft (14), Justification::centredLeft);
 
-    a.removeFromRight (34);
-    g.setColour (muted ? textFaint : (loaded ? text : textDim));
+    a.removeFromRight (56);
+    g.setColour (missing ? Colour (0xffe06c6c) : (muted ? textFaint : (loaded ? text : textDim)));
     g.setFont (uiFont (13.0f, isSelected));
     g.drawText (name, a.removeFromLeft (a.getWidth() * 3 / 5), Justification::centredLeft, true);
     g.setColour (textFaint);
@@ -437,7 +455,8 @@ void DrumVaultEditor::LayerRow::paint (Graphics& g)
 
 void DrumVaultEditor::LayerRow::resized()
 {
-    muteButton.setBounds (getWidth() - 34, 5, 26, getHeight() - 10);
+    muteButton.setBounds (getWidth() - 58, 5, 26, getHeight() - 10);
+    removeButton.setBounds (getWidth() - 32, 5, 26, getHeight() - 10);
 }
 
 DrumVaultEditor::LaneRow::LaneRow()
@@ -453,7 +472,7 @@ void DrumVaultEditor::LaneRow::paint (Graphics& g)
     g.setColour (learning ? selected : panel);
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
     if (learning)
-        neonOutline (g, getLocalBounds().toFloat().expanded (2.0f), 6.0f, accent2);
+        neonOutline (g, getLocalBounds().toFloat(), 6.0f, accent2);
 
     auto a = getLocalBounds().reduced (10, 0);
     const auto c = off ? textFaint : laneColour (lane);
@@ -514,6 +533,7 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
         r.index = i;
         r.onSelect = [this, i] { proc.selectLayer (i); };
         r.muteButton.onClick = [this, i] { proc.setLayerMuted (i, layerRows[(size_t) i].muteButton.getToggleState()); };
+        r.removeButton.onClick = [this, i] { MessageManager::callAsync ([sp = Component::SafePointer<DrumVaultEditor> (this), i] { if (sp != nullptr) sp->proc.removeLayer (i); }); };
         addChildComponent (r);
     }
 
@@ -526,14 +546,12 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
     saveButton.setTooltip ("Save this plugin, its kit and your lanes, so it's one click next time");
     typeButton.setTooltip ("Orchestral, drum kit or percussion: changes what the lanes mean and which grooves you see");
     partButton.setTooltip ("Play the main groove, or a groove of its own");
-    removeButton.setTooltip ("Take this layer out of the stack");
     loadButton.onClick = [this] { showLoadMenu (proc.selectedLayer); };
     openButton.onClick = [this] { openPluginWindow (proc.selectedLayer); };
     saveButton.onClick = [this] { askToSaveKit (proc.selectedLayer); };
     typeButton.onClick = [this] { showTypeMenu (proc.selectedLayer); };
     partButton.onClick = [this] { showPartMenu (proc.selectedLayer); };
-    removeButton.onClick = [this] { proc.removeLayer (proc.selectedLayer); };
-    for (auto* b : { &loadButton, &openButton, &saveButton, &typeButton, &partButton, &removeButton })
+    for (auto* b : { &loadButton, &openButton, &saveButton, &typeButton, &partButton })
         addAndMakeVisible (*b);
 
     // ---- Lanes ----
@@ -541,6 +559,7 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
     {
         auto& row = laneRows[(size_t) l];
         row.lane = l;
+        row.learnButton.setTooltip ("Then hit the drum you want on your keyboard");
         row.onPreview = [this, l] { proc.previewLane (proc.selectedLayer, l); };
         row.learnButton.onClick = [this, l]
         {
@@ -612,6 +631,7 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
             t.shape.push_back (b <= i ? 0.35f + b * 0.16f : 0.08f);
         t.onClick = [this, i] { setParam ("level", i); };
         t.makeFile = [this, i] { return proc.writeMidiFile (dv::Section::Groove, i); };
+        t.setTooltip ("Click to choose this intensity, or drag it into Logic as MIDI");
         addAndMakeVisible (t);
     }
 
@@ -680,6 +700,7 @@ DrumVaultEditor::DrumVaultEditor (DrumVaultProcessor& p)
                 if (sec == dv::Section::IntoCombat) proc.setIntoStyle (s); else proc.setOutStyle (s);
             };
         }
+        t.setTooltip ("Click to hear it. Drag it onto this track in Logic with grooves off. Cmd+D in Logic copies the whole stack to a new track.");
         addAndMakeVisible (t);
     }
 
@@ -781,8 +802,8 @@ void DrumVaultEditor::paint (Graphics& g)
     g.drawText (String (proc.hostBpm.load(), 2) + " BPM", 314, 0, 110, 56, Justification::centredLeft);
     g.setColour (textDim);
     g.setFont (uiFont (12.0f));
-    g.drawText (grooves ? (playing ? "Grooves playing with Logic" : "Grooves playing at Logic's tempo")
-                        : "Grooves off: MIDI on this track plays the selected layer",
+    g.drawText (grooves ? (playing ? "In time with Logic" : "At Logic's tempo")
+                        : "Playing MIDI from this track",
                 424, 0, 330, 56, Justification::centredLeft);
 
     // ---- Left column ----
@@ -820,11 +841,9 @@ void DrumVaultEditor::paint (Graphics& g)
     const int lanesY = detailY + 136;
     g.setColour (accent.withAlpha (0.8f));
     g.setFont (uiFont (11.0f));
-    g.drawText ("LANES  -  LAYER " + String (sel + 1), 16, lanesY, 200, 16, Justification::centredLeft);
-    g.setColour (textDim);
-    g.setFont (uiFont (11.5f));
-    g.drawFittedText ("Which drum plays each part: Learn, then hit it on your keyboard. x turns a lane off. Click a name to hear it.",
-                      16, lanesY + 16, 238, 30, Justification::topLeft, 2);
+    g.drawText ("LANES", 16, lanesY, 60, 16, Justification::centredLeft);
+    g.setColour (textFaint);
+    g.drawText ("click a name to hear it", 76, lanesY, 178, 16, Justification::centredRight);
 
     // ---- Grooves ----
     g.setColour (accent.withAlpha (0.8f));
@@ -833,7 +852,7 @@ void DrumVaultEditor::paint (Graphics& g)
                             : String ("GROOVES  ") + String (dv::styleName (proc.activeStyle())).toUpperCase() + "  " + String ((int) rows.size()),
                 290, 66, 240, 16, Justification::centredLeft);
 
-    auto panelArea = Rectangle<int> (534, 72, getWidth() - 534 - 20, 400).toFloat();
+    auto panelArea = Rectangle<int> (534, 72, getWidth() - 534 - 20, 518).toFloat();
     g.setColour (panel);
     g.fillRoundedRectangle (panelArea, 12.0f);
     g.setColour (line);
@@ -847,19 +866,18 @@ void DrumVaultEditor::paint (Graphics& g)
     g.drawText (groove.name, 550, 82, 380, 26, Justification::centredLeft, true);
 
     String sub = groove.folder;
-    if (groove.isTriplet()) sub << "  -  triplet feel";
-    if (groove.bars() > 1)  sub << "  -  " << groove.bars() << " bars";
-    if (groove.isMidi())    sub << "  -  MIDI file";
-    if (sel > 0)            sub << (proc.layer (sel).followMain ? "  -  layer " + String (sel + 1) + " follows the main groove"
-                                                                : "  -  layer " + String (sel + 1) + "'s own groove");
+    if (groove.isTriplet()) sub << String (CharPointer_UTF8 ("  \xc2\xb7  ")) + "triplet feel";
+    if (groove.bars() > 1)  sub << String (CharPointer_UTF8 ("  \xc2\xb7  ")) << groove.bars() << " bars";
+    if (groove.isMidi())    sub << String (CharPointer_UTF8 ("  \xc2\xb7  ")) + "MIDI file";
+    if (sel > 0)            sub << (proc.layer (sel).followMain ? String (CharPointer_UTF8 ("  \xc2\xb7  ")) + "follows the main groove"
+                                                                : String (CharPointer_UTF8 ("  \xc2\xb7  ")) + "layer " + String (sel + 1) + "'s own groove");
     g.setColour (textDim);
     g.setFont (uiFont (12.0f));
     g.drawText (sub, 550, 106, 440, 16, Justification::centredLeft, true);
 
-    g.drawText ("Intensity  -  click to choose, drag any level into Logic as MIDI", 550, 128, 440, 16, Justification::centredLeft);
-    g.drawText ("Humanise", 550, 428, 80, 20, Justification::centredLeft);
-    g.drawText ("Swing", 800, 428, 60, 20, Justification::centredLeft);
-    g.drawText ("Fill every", 1030, 428, 70, 20, Justification::centredLeft);
+    g.drawText ("Humanise", 550, 552, 80, 20, Justification::centredLeft);
+    g.drawText ("Swing", 800, 552, 60, 20, Justification::centredLeft);
+    g.drawText ("Fill every", 1030, 552, 70, 20, Justification::centredLeft);
 
     // ---- Combat flow ----
     g.setColour (accent.withAlpha (0.8f));
@@ -867,9 +885,7 @@ void DrumVaultEditor::paint (Graphics& g)
     g.drawText ("COMBAT FLOW", 290, 604, 120, 16, Justification::centredLeft);
     g.setColour (textFaint);
     g.setFont (uiFont (12.0f));
-    g.drawText ("Click to hear it, drag into Logic as MIDI, - / + for length", 390, 604, 400, 16, Justification::centredLeft);
-    g.drawText ("Tip: drag onto this track with grooves off, or Cmd+D in Logic for a copy of the whole stack",
-                getWidth() - 20 - 520, 604, 520, 16, Justification::centredRight);
+    g.drawText ("Click to hear, drag into Logic", 390, 604, 400, 16, Justification::centredLeft);
 
     // ---- Footer ----
     g.setColour (panel);
@@ -901,18 +917,16 @@ void DrumVaultEditor::resized()
     loadButton.setBounds (26, detailY + 68, w3, 24);
     openButton.setBounds (26 + w3 + 6, detailY + 68, w3, 24);
     saveButton.setBounds (26 + 2 * (w3 + 6), detailY + 68, w3, 24);
-    typeButton.setBounds (26, detailY + 98, w3 + 10, 22);
-    partButton.setBounds (26 + w3 + 16, detailY + 98, w3 + 10, 22);
-    removeButton.setBounds (26 + 2 * w3 + 32, detailY + 98, 218 - (2 * w3 + 32), 22);
-    typeButton.setBounds (typeButton.getBounds().withWidth (w3 + 8));
+    typeButton.setBounds (26, detailY + 96, 106, 24);
+    partButton.setBounds (138, detailY + 96, 106, 24);
 
-    const int lanesY = detailY + 136 + 50;
+    const int lanesY = detailY + 136 + 24;
     const int laneGap = jmax (30, jmin (36, (getHeight() - 60 - lanesY) / dv::numLanes));
     for (int l = 0; l < dv::numLanes; ++l)
         laneRows[(size_t) l].setBounds (16, lanesY + l * laneGap, 238, laneGap - 4);
 
     // Grooves
-    sourceBox.setBounds (290, 88, 160, 26);
+    sourceBox.setBounds (290, 88, showingMidi ? 160 : 230, 26);
     foldersButton.setBounds (456, 88, 64, 26);
     folderBox.setBounds (290, 118, 230, 26);
     grooveList.setBounds (290, 150, 230, 440);
@@ -924,15 +938,16 @@ void DrumVaultEditor::resized()
     for (int i = 0; i < dv::numLevels; ++i)
     {
         const int w = (ladderW - 4 * 8) / dv::numLevels;
-        levelTiles[(size_t) i].setBounds (ladderX + i * (w + 8), 148, w, 50);
+        levelTiles[(size_t) i].setBounds (ladderX + i * (w + 8), 132, w, 54);
     }
     for (int i = 0; i < 4; ++i)
-        pageButtons[(size_t) i].setBounds (getWidth() - 20 - 16 - (4 - i) * 58, 124, 54, 22);
+        pageButtons[(size_t) i].setBounds (getWidth() - 20 - 16 - (4 - i) * 58, 194, 54, 22);
 
-    grid.setBounds (550, 212, ladderW, 200);
-    humaniseSlider.setBounds (620, 428, 160, 20);
-    swingSlider.setBounds (850, 428, 160, 20);
-    fillBox.setBounds (1100, 425, getWidth() - 20 - 16 - 1100, 26);
+    const int gridY = pageButtons[0].isVisible() ? 222 : 202;
+    grid.setBounds (550, gridY, ladderW, 536 - gridY);
+    humaniseSlider.setBounds (620, 552, 160, 20);
+    swingSlider.setBounds (850, 552, 160, 20);
+    fillBox.setBounds (1100, 549, getWidth() - 20 - 16 - 1100, 26);
 
     const int flowX = 290, flowW = getWidth() - 20 - flowX;
     for (int i = 0; i < 4; ++i)
@@ -952,6 +967,7 @@ void DrumVaultEditor::resized()
 //==============================================================================
 void DrumVaultEditor::rebuildGrooveList()
 {
+    const ScopedValueSetter<bool> filling (fillingList, true);
     rows.clear();
     const auto folder = folderBox.getSelectedId() > 1 ? folderBox.getText() : String();
 
@@ -1004,8 +1020,10 @@ void DrumVaultEditor::refreshAll()
         r.isSelected = i == sel;
         r.loaded = proc.getLayerInstance (i) != nullptr;
         r.muted = l.muted;
+        r.missing = proc.canRetryLoad (i);
+        r.removeButton.setVisible (n > 1);
         r.name = proc.getLayerName (i);
-        r.info = i == 0 ? String ("main") : (l.followMain ? String ("follows") : String ("own groove"));
+        r.info = r.missing ? String ("not loaded") : i == 0 ? String ("main") : (l.followMain ? String ("follows") : String ("own groove"));
         r.muteButton.setToggleState (l.muted, dontSendNotification);
         r.repaint();
     }
@@ -1046,7 +1064,6 @@ void DrumVaultEditor::refreshAll()
     const int keep = folders.indexOf (previous);
     folderBox.setSelectedId (keep >= 0 ? keep + 2 : 1, dontSendNotification);
     foldersButton.setVisible (showingMidi);
-    sourceBox.setBounds (290, 88, showingMidi ? 160 : 230, 26);
     rebuildGrooveList();
 
     const auto groove = proc.currentGroove();
@@ -1156,7 +1173,7 @@ void DrumVaultEditor::paintListBoxItem (int row, Graphics& g, int w, int h, bool
     g.setColour (isSel ? selected : panel);
     g.fillRoundedRectangle (area, 8.0f);
     if (isSel)
-        neonOutline (g, area.expanded (2.0f), 8.0f, accent);
+        neonOutline (g, area.expanded (1.0f), 8.0f, accent);
 
     g.setColour (text);
     g.setFont (uiFont (13.0f));
@@ -1168,7 +1185,7 @@ void DrumVaultEditor::paintListBoxItem (int row, Graphics& g, int w, int h, bool
 
 void DrumVaultEditor::selectedRowsChanged (int lastRowSelected)
 {
-    if (! isPositiveAndBelow (lastRowSelected, (int) rows.size()))
+    if (fillingList || ! isPositiveAndBelow (lastRowSelected, (int) rows.size()))
         return;
     const auto& r = rows[(size_t) lastRowSelected];
     const auto ref = proc.currentGrooveRef();
@@ -1226,7 +1243,9 @@ void DrumVaultEditor::showLoadMenu (int layerIndex)
    #if ! JUCE_MAC
     m.addItem (900001, "Scan for plugins...");
    #endif
-    if (proc.getLayerInstance (layerIndex) != nullptr)
+    if (proc.canRetryLoad (layerIndex))
+        m.addItem (900003, "Try loading " + proc.getLayerName (layerIndex) + " again");
+    if (proc.getLayerInstance (layerIndex) != nullptr || proc.canRetryLoad (layerIndex))
         m.addItem (900002, "Empty this layer");
 
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&loadButton),
@@ -1234,6 +1253,7 @@ void DrumVaultEditor::showLoadMenu (int layerIndex)
         {
             if (result == 900001) { openScanWindow(); return; }
             if (result == 900002) { proc.clearLayer (layerIndex); return; }
+            if (result == 900003) { proc.retryLoad (layerIndex); return; }
             if (result >= 800000 && result < 800000 + savedKits.size())
             {
                 proc.loadKit (layerIndex, savedKits[result - 800000]);

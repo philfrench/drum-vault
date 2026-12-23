@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -28,8 +28,10 @@ jobs:
 
       - name: Run checks
         run: |
-          cmake --build build --config Release --target DrumVaultTests -j 4
+          cmake --build build --config Release --target DrumVaultTests DrumVaultHostingTests -j 4
           ./build/DrumVaultTests_artefacts/Release/DrumVaultTests
+          T=./build/DrumVaultHostingTests_artefacts/Release/DrumVaultHostingTests
+          $T || { lldb -b -o run -k 'bt all' -k quit $T 2>&1 | tail -80; exit 1; }
 
       - name: Sign for local use
         run: |

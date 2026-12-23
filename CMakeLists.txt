@@ -84,3 +84,16 @@ if(DV_TESTS)
     target_compile_definitions(DrumVaultTests PRIVATE DV_BUILD_NUMBER=${DV_BUILD_NUMBER} JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries(DrumVaultTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
 endif()
+
+# The kit stack, stress-tested with a stand-in plugin that can be slow, missing or busy
+if(DV_TESTS)
+    juce_add_console_app(DrumVaultHostingTests PRODUCT_NAME "DrumVaultHostingTests")
+    target_sources(DrumVaultHostingTests PRIVATE tests/HostingTest.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Updater.cpp Source/AUList.cpp Source/MidiLibrary.cpp)
+    target_compile_definitions(DrumVaultHostingTests PRIVATE DV_BUILD_NUMBER=${DV_BUILD_NUMBER} JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(DrumVaultHostingTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
+
+    juce_add_console_app(DrumVaultScreenshot PRODUCT_NAME "DrumVaultScreenshot")
+    target_sources(DrumVaultScreenshot PRIVATE tests/Screenshot.cpp Source/Grooves.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Updater.cpp Source/AUList.cpp Source/MidiLibrary.cpp)
+    target_compile_definitions(DrumVaultScreenshot PRIVATE DV_BUILD_NUMBER=${DV_BUILD_NUMBER} JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=0 JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="Drum\ Vault" JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(DrumVaultScreenshot PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
+endif()
