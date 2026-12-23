@@ -32,6 +32,7 @@ struct Layer
     bool grooveEdited = false;
     juce::AudioBuffer<float> scratch;
     juce::MidiBuffer midi, chunkMidi;
+    bool paused = false;       // being prepared for new audio settings: don't play it (guarded by audioLock)
 
     // The plugin this layer is meant to have but hasn't got yet: still loading, or it couldn't load.
     // It's saved with the project in place of the instance, so a kit is never forgotten.

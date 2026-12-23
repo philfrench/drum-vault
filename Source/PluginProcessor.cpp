@@ -127,19 +127,31 @@ void DrumVaultProcessor::prepareLayer (Layer& l)
         return;
     l.instance->setRateAndBufferSizeDetails (sampleRateHz, hostedBlockSize);
     l.instance->prepareToPlay (sampleRateHz, hostedBlockSize);
-    l.scratch.setSize (jmax (2, l.instance->getTotalNumInputChannels(), l.instance->getTotalNumOutputChannels()), hostedBlockSize);
+
+    AudioBuffer<float> scratch (jmax (2, l.instance->getTotalNumInputChannels(), l.instance->getTotalNumOutputChannels()), hostedBlockSize);
+    const SpinLock::ScopedLockType al (audioLock);
+    std::swap (l.scratch, scratch);
 }
 
 void DrumVaultProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    sampleRateHz = sampleRate;
-    hostedBlockSize = jmax (64, samplesPerBlock);
-    numPendingOffs = 0;
     dvLog ("prepareToPlay " + String (sampleRate) + " Hz, block " + String (samplesPerBlock));
 
+    // Audio can still be running when the settings change. Pause the kits first, so nothing is
+    // played through a plugin or a buffer that's half way through changing.
     const ScopedLock il (instanceLock);
+    {
+        const SpinLock::ScopedLockType al (audioLock);
+        sampleRateHz = sampleRate;
+        hostedBlockSize = jmax (64, samplesPerBlock);
+        numPendingOffs = 0;
+        for (auto& l : layers) l.paused = true;
+    }
     for (auto& l : layers)
         prepareLayer (l);
+
+    const SpinLock::ScopedLockType al (audioLock);
+    for (auto& l : layers) l.paused = false;
 }
 
 void DrumVaultProcessor::setNonRealtime (bool offline) noexcept
@@ -155,6 +167,10 @@ void DrumVaultProcessor::setNonRealtime (bool offline) noexcept
 void DrumVaultProcessor::releaseResources()
 {
     const ScopedLock il (instanceLock);
+    {
+        const SpinLock::ScopedLockType al (audioLock);
+        for (auto& l : layers) l.paused = true;      // until the next prepareToPlay
+    }
     for (auto& l : layers)
         if (l.instance != nullptr)
             l.instance->releaseResources();
@@ -640,6 +656,7 @@ void DrumVaultProcessor::finishLoad (int loadId, std::unique_ptr<AudioPluginInst
         old = std::move (l.instance);
         std::swap (l.scratch, scratch);
         l.instance = std::move (inst);
+        l.paused = false;
         l.description = desc;
         l.loadId = 0;
         l.wanted = false;
@@ -788,7 +805,7 @@ void DrumVaultProcessor::processHostedPlugins (AudioBuffer<float>& out, int numS
     for (int i = 0; i < numLayers; ++i)
     {
         auto& l = layers[(size_t) i];
-        if (l.instance == nullptr)
+        if (l.instance == nullptr || l.paused)
         {
             l.midi.clear();
             continue;
