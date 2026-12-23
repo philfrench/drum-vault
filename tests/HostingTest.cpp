@@ -16,6 +16,19 @@ static void pump (int ms) { MessageManager::getInstance()->runDispatchLoopUntil 
 static FakeDrums* inst (DrumVaultProcessor& p, int i) { return dynamic_cast<FakeDrums*> (p.getLayerInstance (i)); }
 static String kitIn (DrumVaultProcessor& p, int i) { auto* f = inst (p, i); return f == nullptr ? String ("(nothing)") : f->name + "/" + f->kit; }
 
+// Wait until nothing is loading any more, however slow the machine is.
+template <typename V> static void settle (V& v)
+{
+    for (int t = 0; t < 1000; ++t)
+    {
+        bool busy = false;
+        for (int i = 0; i < v.getNumLayers(); ++i) busy = busy || v.layer (i).loadId != 0;
+        if (! busy) break;
+        pump (10);
+    }
+    pump (20);
+}
+
 struct Vault : DrumVaultProcessor
 {
     Vault() { formatManager.addFormat (new FakeFormat()); setRateAndBufferSizeDetails (48000, 512); prepareToPlay (48000, 512); }
@@ -30,7 +43,7 @@ int main()
     {
         Vault v;
         v.loadPluginIntoLayer (0, desc ("Slow"), text ("Abbey Road"));
-        pump (300);
+        settle (v); pump (300);
         check (kitIn (v, 0) == "Slow/Abbey Road", "a kit loads with its settings");
         v.getStateInformation (project);
     }
@@ -41,7 +54,7 @@ int main()
         v.getStateInformation (again);            // Logic autosaves before the kit has finished loading
         Vault w;
         w.setStateInformation (again.getData(), (int) again.getSize());
-        pump (400);
+        settle (w); pump (400);
         check (kitIn (w, 0) == "Slow/Abbey Road", "saving while the kit is still loading keeps the kit: " + kitIn (w, 0));
 
         MemoryBlock mid;
@@ -51,7 +64,7 @@ int main()
         x.getStateInformation (mid);
         Vault y;
         y.setStateInformation (mid.getData(), (int) mid.getSize());
-        pump (400);
+        settle (y); pump (400);
         check (kitIn (y, 0) == "Slow/Abbey Road", "saving half way through loading keeps the kit: " + kitIn (y, 0));
     }
 
@@ -59,7 +72,7 @@ int main()
     {
         Vault v;
         v.loadPluginIntoLayer (0, desc ("Missing"), text ("My kit"));
-        pump (100);
+        settle (v);
         MemoryBlock m;
         v.getStateInformation (m);
         const auto xml = AudioProcessor::getXmlFromBinary (m.getData(), (int) m.getSize());
@@ -75,7 +88,7 @@ int main()
         Vault v;
         v.loadPluginIntoLayer (0, desc ("Slow"));
         v.loadPluginIntoLayer (0, desc ("Quick"));
-        pump (400);
+        settle (v); pump (400);
         check (kitIn (v, 0).startsWith ("Quick"), "picking another plugin while one loads: the last pick wins: " + kitIn (v, 0));
     }
 
@@ -85,14 +98,14 @@ int main()
         v.addLayer(); v.addLayer();
         v.loadPluginIntoLayer (1, desc ("Quick"), text ("one"));
         v.loadPluginIntoLayer (2, desc ("Slow"), text ("two"));
-        pump (50);
+        pump (5);                       // both still on their way
         v.removeLayer (1);
-        pump (400);
+        settle (v); pump (400);
         check (v.getNumLayers() == 2 && kitIn (v, 1) == "Slow/two", "a layer that moves up while loading gets its own kit: " + kitIn (v, 1));
 
         v.loadPluginIntoLayer (0, desc ("Slow"));
         v.clearLayer (0);
-        pump (400);
+        settle (v); pump (400);
         check (inst (v, 0) == nullptr, "emptying a layer cancels its load: " + kitIn (v, 0));
     }
 
@@ -104,7 +117,7 @@ int main()
         v.setStateInformation (project.getData(), (int) project.getSize());
         pump (60);
         v.setStateInformation (empty.getData(), (int) empty.getSize());
-        pump (400);
+        settle (v); pump (400);
         check (inst (v, 0) == nullptr, "undo / reopening: a late kit doesn't land in the wrong project: " + kitIn (v, 0));
     }
 
@@ -113,7 +126,7 @@ int main()
         Vault v;
         v.addLayer();
         v.loadPluginIntoLayer (0, desc ("A")); v.loadPluginIntoLayer (1, desc ("B"));
-        pump (100);
+        settle (v);
         for (int l = 0; l < dv::numLanes; ++l) v.setLaneNote (1, l, 60 + l);
         v.setLayerMuted (1, false);
         v.addLayer();
@@ -131,13 +144,13 @@ int main()
     {
         Vault v;
         v.loadPluginIntoLayer (0, desc ("A"));
-        pump (50);
+        settle (v);
         v.setNonRealtime (true);
         v.loadPluginIntoLayer (0, desc ("B"));
         AudioBuffer<float> b (2, 64); MidiBuffer m;
         v.processBlock (b, m);
         const bool first = inst (v, 0)->sawOffline;
-        pump (50);
+        settle (v);
         v.processBlock (b, m);
         check (first && inst (v, 0)->sawOffline, "bouncing in Logic: kits are told it's an offline bounce");
     }
@@ -146,7 +159,7 @@ int main()
     {
         Vault v;
         v.loadPluginIntoLayer (0, desc ("A"));
-        pump (50);
+        settle (v);
         auto* a = inst (v, 0);
         bool survived = false;
         const int before = alive.load();
@@ -156,7 +169,7 @@ int main()
         v.saveKit (0, "zz stress test");
         for (auto& f : v.getSavedKits()) if (f.getFileNameWithoutExtension() == "zz stress test") f.deleteFile();
         check (survived, "a plugin isn't swapped out while it's being asked for its settings");
-        pump (100);
+        settle (v);
         check (kitIn (v, 0).startsWith ("B"), "... and the new one arrives afterwards");
     }
 
@@ -209,10 +222,10 @@ int main()
         }
         stop = true;
         audio.join();
-        pump (400);
+        settle (v); pump (400);
         check (blocks > 500, "1,500 random changes with audio running: " + String (blocks.load()) + " blocks, slowest " + String (worst.load(), 2) + " ms");
     }
-    pump (50);
+    pump (300);
     check (alive == 0, "every hosted plugin was closed: " + String (alive.load()) + " left over");
 
     std::cout << (failures == 0 ? "All hosting checks passed" : String (failures) + " hosting checks failed") << std::endl;

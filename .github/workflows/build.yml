@@ -30,7 +30,8 @@ jobs:
         run: |
           cmake --build build --config Release --target DrumVaultTests DrumVaultHostingTests -j 4
           ./build/DrumVaultTests_artefacts/Release/DrumVaultTests
-          ./build/DrumVaultHostingTests_artefacts/Release/DrumVaultHostingTests
+          T=./build/DrumVaultHostingTests_artefacts/Release/DrumVaultHostingTests
+          $T || { lldb -b -o run -k 'bt all' -k quit $T 2>&1 | tail -80; exit 1; }
 
       - name: Sign for local use
         run: |
